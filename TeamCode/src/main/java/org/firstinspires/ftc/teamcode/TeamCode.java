@@ -8,13 +8,23 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.robotcore.external.JavaUtil;
 
+/**
+ * Driver-controlled robot OpMode for a four-wheel drivetrain and a two-stage launcher system.
+ *
+ * <p>This class handles teleop driving, intake control, and the launcher state machine used to
+ * cycle balls through the shooter. The logic is intentionally kept in one file so it can be tuned
+ * quickly during live testing on the field.</p>
+ */
 @TeleOp(name = "TeamCode (Blocks to Java)")
 public class TeamCode extends LinearOpMode {
 
+    // Drive motors that control the chassis motion.
     private DcMotor leftRear;
     private DcMotor leftFront;
     private DcMotor rightRear;
     private DcMotor rightFront;
+
+    // Mechanisms that intake and fire the game balls.
     private DcMotor shooter;
     private DcMotor intake;
     private CRServo intakeServoL;
@@ -22,7 +32,10 @@ public class TeamCode extends LinearOpMode {
     private CRServo shooterServo;
     private CRServo shooterServo2;
 
+    // Timer used to measure how long the launcher has been active while firing.
     ElapsedTime launchTime;
+
+    // Autonomous/launcher state names used by the state machines below.
     String LAUNCH_BALLS;
     String IDLE;
     int LAUNCHER_TARGET_VELOCITY;
@@ -34,9 +47,15 @@ public class TeamCode extends LinearOpMode {
     String launchState;
     String LAUNCHING;
     int TIME_BETWEEN_SHOTS;
+
+    // Timers used to pace the shot cycle and to keep the feeder servo open for the correct duration.
     ElapsedTime shotTimer;
     ElapsedTime FeederTimer;
+
+    // High-level action requested by the driver during teleop or the autonomous mini-sequence.
     String autoStateMachine;
+
+    // Number of shots left to fire before the launcher stops and the robot drives away.
     int ShotsToFire;
 
     /**
@@ -59,6 +78,7 @@ public class TeamCode extends LinearOpMode {
      */
     @Override
     public void runOpMode() {
+        // Runtime and joystick variables are created here so the loop can calculate movement every cycle.
         ElapsedTime runtime;
         float axial;
         float lateral;
@@ -69,6 +89,7 @@ public class TeamCode extends LinearOpMode {
         float backRightPower;
         double max;
 
+        // Grab the hardware from the Driver Station robot configuration using the names assigned in the FTC app.
         leftRear = hardwareMap.get(DcMotor.class, "leftRear");
         leftFront = hardwareMap.get(DcMotor.class, "leftFront");
         rightRear = hardwareMap.get(DcMotor.class, "rightRear");
@@ -80,6 +101,7 @@ public class TeamCode extends LinearOpMode {
         shooterServo = hardwareMap.get(CRServo.class, "shooterServo");
         shooterServo2 = hardwareMap.get(CRServo.class, "shooterServo2");
 
+        // These helper methods establish the match states and tuneable constants used by the launcher logic.
         createAutoStateMachine();
         createLaunchStateMachine();
         createVariables();
@@ -112,6 +134,7 @@ public class TeamCode extends LinearOpMode {
         // Run until the end of the match (driver presses STOP)
         if (opModeIsActive()) {
             while (opModeIsActive()) {
+                // Simple state machine for firing a burst at the goal.
                 if (autoStateMachine.equals(LAUNCH_BALLS)) {
                     launch(true);
                     autoStateMachine = WAIT_FOR_LAUNCH;
@@ -126,6 +149,8 @@ public class TeamCode extends LinearOpMode {
                         }
                     }
                 }
+
+                // Driver controls for the intake and launcher in teleop.
                 if (gamepad1.y) {
                     intake.setPower(-1);
                     intakeServoL.setPower(1);
@@ -143,22 +168,23 @@ public class TeamCode extends LinearOpMode {
                     shooterServo.setPower(0);
                     shooterServo2.setPower(0);
                 }
+
                 telemetry.addData("Launch State", launchState);
                 telemetry.addData("Launcher Motor Velocity", ((DcMotorEx) shooter).getVelocity());
                 telemetry.addData("Launch time", launchTime);
+
                 // POV Mode uses left joystick to go forward & strafe, and right joystick to rotate.
-                // Note: pushing stick forward gives negative value
+                // Note: pushing stick forward gives negative value.
                 axial = -gamepad1.left_stick_y;
                 lateral = -gamepad1.left_stick_x;
                 yaw = gamepad1.right_stick_x;
-                // Combine the joystick requests for each axis-motion to determine each wheel's power.
-                // Set up a variable for each drive wheel to save the power level for telemetry.
+
+                // Combine the joystick inputs into each wheel command for mecanum drive.
+                // The values are assigned for each wheel and then normalized so no wheel exceeds 100% power.
                 frontLeftPower = axial + lateral + yaw;
                 frontRightPower = (axial - lateral) - yaw;
                 backLeftPower = (axial - lateral) + yaw;
                 backRightPower = (axial + lateral) - yaw;
-                // Normalize the values so no wheel power exceeds 100%
-                // This ensures that the robot maintains the desired motion.
                 max = JavaUtil.maxOfList(JavaUtil.createListWith(Math.abs(frontLeftPower), Math.abs(frontRightPower), Math.abs(backLeftPower), Math.abs(backRightPower)));
                 if (max > 1) {
                     frontLeftPower = (float) (frontLeftPower / max);
@@ -166,12 +192,14 @@ public class TeamCode extends LinearOpMode {
                     backLeftPower = (float) (backLeftPower / max);
                     backRightPower = (float) (backRightPower / max);
                 }
-                // Send calculated power to wheels.
+
+                // Send the final power commands to the drivetrain motors.
                 leftRear.setPower(frontLeftPower);
                 rightRear.setPower(frontRightPower);
                 leftFront.setPower(backLeftPower);
                 rightFront.setPower(backRightPower);
-                // Show the elapsed game time and wheel power.
+
+                // Show the elapsed game time and wheel power for debugging in the Driver Station.
                 telemetry.addData("Status", "Run Time: " + runtime);
                 telemetry.addData("Front left/Right", JavaUtil.formatNumber(frontLeftPower, 4, 2) + ", " + JavaUtil.formatNumber(frontRightPower, 4, 2));
                 telemetry.addData("Back  left/Right", JavaUtil.formatNumber(backLeftPower, 4, 2) + ", " + JavaUtil.formatNumber(backRightPower, 4, 2));
@@ -181,7 +209,8 @@ public class TeamCode extends LinearOpMode {
     }
 
     /**
-     * Describe this function...
+     * Initializes the motor directions and braking behavior once all devices have been mapped.
+     * This keeps the drivetrain responsive and makes the shooter operate with a stable PID loop.
      */
     private void intiMotors() {
         shooter.setDirection(DcMotor.Direction.FORWARD);
@@ -199,7 +228,8 @@ public class TeamCode extends LinearOpMode {
     }
 
     /**
-     * Describe this function...
+     * Stores the launcher and drivetrain tuning values used during the match.
+     * These numbers are easy to adjust while testing without rewriting the control loop itself.
      */
     private void createVariables() {
         double DRIVE_SPEED;
@@ -233,7 +263,7 @@ public class TeamCode extends LinearOpMode {
     }
 
     /**
-     * Describe this function...
+     * Gives the higher-level bot logic readable names for the autonomous states used in the firing routine.
      */
     private void createAutoStateMachine() {
         String ROTATING;
@@ -250,7 +280,7 @@ public class TeamCode extends LinearOpMode {
     }
 
     /**
-     * Describe this function...
+     * Defines the shooter-controller states so the launcher can spin up, fire, and reset cleanly.
      */
     private void createLaunchStateMachine() {
         IDLE = "IDLE";
@@ -261,7 +291,8 @@ public class TeamCode extends LinearOpMode {
     }
 
     /**
-     * Describe this function...
+     * A fallback drive helper that keeps the drivetrain moving in a simple arcade style.
+     * This method is not currently used by the main teleop loop, but it remains useful for quick testing.
      */
     private void arcadeDrive(double forward, double rotate) {
         leftFront.setPower(forward + rotate);
@@ -271,7 +302,11 @@ public class TeamCode extends LinearOpMode {
     }
 
     /**
-     * Describe this function...
+     * Runs the shooter state machine.
+     *
+     * <p>When the launcher is idle, the method waits for a shot request. Once it receives one, the shooter
+     * spins up, pauses the feeder, and then opens the servo for a short time to release a ball before resetting.
+     * The function returns true only when a full shot cycle has completed.</p>
      */
     private boolean launch(boolean shotRequested) {
         if (launchState.equals(IDLE)) {

@@ -38,7 +38,7 @@ public class highSideRightRed extends LinearOpMode {
     private boolean feederRunning;
 
     // Same shooting settings and variable names as the PathingTest routine.
-    private static final long SHOOTING_DELAY_MS = 10000;
+    private static final long SHOOTING_DELAY_MS = 2500;
     private static final double LAUNCHER_TARGET_VELOCITY = 1125;
     private static final double LAUNCHER_MIN_VELOCITY = 1075;
     // Intake feeds balls into the shooter. Flip to -1 if it spins the wrong way.
