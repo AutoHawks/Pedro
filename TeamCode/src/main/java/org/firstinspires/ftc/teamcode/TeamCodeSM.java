@@ -3,26 +3,19 @@ package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.CRServo;
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.util.ElapsedTime;
+import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.FeederSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
 
 @TeleOp(name = "TeamCodeSM (Fixed)")
 public class TeamCodeSM extends LinearOpMode {
 
-    private DcMotor leftRear;
-    private DcMotor leftFront;
-    private DcMotor rightRear;
-    private DcMotor rightFront;
-
-    private DcMotorEx shooter;
-    private DcMotor intake;
-
-    private CRServo intakeServoL;
-    private CRServo intakeServoR;
-    private CRServo shooterServo;
-    private CRServo shooterServo2;
+    private DriveSubsystem drive;
+    private ShooterSubsystem shooter;
+    private IntakeSubsystem intake;
+    private FeederSubsystem feeder;
 
     private ElapsedTime launchTime;
     private ElapsedTime shotTimer;
@@ -54,19 +47,10 @@ public class TeamCodeSM extends LinearOpMode {
 
         // Hardware initialization
 
-        leftRear = hardwareMap.get(DcMotor.class, "leftRear");
-        leftFront = hardwareMap.get(DcMotor.class, "leftFront");
-        rightRear = hardwareMap.get(DcMotor.class, "rightRear");
-        rightFront = hardwareMap.get(DcMotor.class, "rightFront");
-
-        shooter = hardwareMap.get(DcMotorEx.class, "shooter");
-        intake = hardwareMap.get(DcMotor.class, "intake");
-
-        intakeServoL = hardwareMap.get(CRServo.class, "intakeServoL");
-        intakeServoR = hardwareMap.get(CRServo.class, "intakeServoR");
-
-        shooterServo = hardwareMap.get(CRServo.class, "shooterServo");
-        shooterServo2 = hardwareMap.get(CRServo.class, "shooterServo2");
+        drive = new DriveSubsystem(hardwareMap);
+        shooter = new ShooterSubsystem(hardwareMap);
+        intake = new IntakeSubsystem(hardwareMap);
+        feeder = new FeederSubsystem(hardwareMap);
 
         // Initialize timers
 
@@ -76,27 +60,7 @@ public class TeamCodeSM extends LinearOpMode {
 
         // Drivetrain directions
 
-        leftRear.setDirection(DcMotor.Direction.REVERSE);
-        leftFront.setDirection(DcMotor.Direction.REVERSE);
-
-        rightRear.setDirection(DcMotor.Direction.FORWARD);
-        rightFront.setDirection(DcMotor.Direction.FORWARD);
-
-        // Motor braking
-
-        leftRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        leftFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        rightRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-
-        shooter.setDirection(DcMotor.Direction.FORWARD);
-        shooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-
-        intake.setDirection(DcMotor.Direction.REVERSE);
-        intake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-
-        shooter.setVelocityPIDFCoefficients(300, 0, 0, 10);
+        shooter.configureVelocityControl();
 
         // Set all mechanisms to zero
 
@@ -122,34 +86,11 @@ public class TeamCodeSM extends LinearOpMode {
                 double lateral = gamepad1.left_stick_x;
                 double yaw = gamepad1.right_stick_x;
 
-                double leftFrontPower = axial + lateral + yaw;
-                double rightFrontPower = axial - lateral - yaw;
-                double leftRearPower = axial - lateral + yaw;
-                double backRightPower = axial + lateral - yaw;
-
-                double max = Math.max(
-                        1.0,
-                        Math.max(
-                                Math.max(
-                                        Math.abs(leftFrontPower),
-                                        Math.abs(rightFrontPower)
-                                ),
-                                Math.max(
-                                        Math.abs(leftRearPower),
-                                        Math.abs(backRightPower)
-                                )
-                        )
-                );
-
-                leftFrontPower /= max;
-                rightFrontPower /= max;
-                leftRearPower /= max;
-                backRightPower /= max;
-
-                leftFront.setPower(leftFrontPower);
-                rightFront.setPower(rightFrontPower);
-                leftRear.setPower(leftRearPower);
-                rightRear.setPower(backRightPower);
+                DriveSubsystem.WheelPowers powers = drive.drive(axial, lateral, yaw);
+                double leftFrontPower = powers.frontLeft;
+                double rightFrontPower = powers.frontRight;
+                double leftRearPower = powers.backLeft;
+                double backRightPower = powers.backRight;
 
                 // --------------------------------
                 // INTAKE CONTROLS
@@ -157,10 +98,7 @@ public class TeamCodeSM extends LinearOpMode {
 
                 if (gamepad1.y) {
 
-                    intake.setPower(-1);
-
-                    intakeServoL.setPower(1);
-                    intakeServoR.setPower(-1);
+                    intake.runIn();
 
                 }
                 if (gamepad1.b) {
@@ -203,7 +141,7 @@ public class TeamCodeSM extends LinearOpMode {
 
                 telemetry.addData(
                         "Shooter Velocity",
-                        shooter.getVelocity()
+                        shooter.velocity()
                 );
 
                 telemetry.addData(
@@ -240,10 +178,7 @@ public class TeamCodeSM extends LinearOpMode {
             stopShooter();
             stopIntake();
 
-            leftFront.setPower(0);
-            leftRear.setPower(0);
-            rightFront.setPower(0);
-            rightRear.setPower(0);
+            drive.stop();
         }
     }
 
@@ -265,7 +200,7 @@ public class TeamCodeSM extends LinearOpMode {
 
                 shooter.setVelocity(LAUNCHER_TARGET_VELOCITY);
 
-                if (shooter.getVelocity() >= LAUNCHER_MIN_VELOCITY) {
+                if (shooter.velocity() >= LAUNCHER_MIN_VELOCITY) {
 
                     launchState = LaunchState.LAUNCH;
 
@@ -285,8 +220,7 @@ public class TeamCodeSM extends LinearOpMode {
 
             case LAUNCH:
 
-                shooterServo.setPower(-1);
-                shooterServo2.setPower(1);
+                feeder.setPower(-1, 1);
 
                 feederTimer.reset();
 
@@ -339,10 +273,7 @@ public class TeamCodeSM extends LinearOpMode {
 
     private void stopIntake() {
 
-        intake.setPower(0);
-
-        intakeServoL.setPower(0);
-        intakeServoR.setPower(0);
+        intake.stop();
     }
 
     // --------------------------------
@@ -351,13 +282,12 @@ public class TeamCodeSM extends LinearOpMode {
 
     private void stopShooterServos() {
 
-        shooterServo.setPower(0);
-        shooterServo2.setPower(0);
+        feeder.stop();
     }
 
     private void stopShooter() {
 
-        shooter.setVelocity(0);
+        shooter.stop();
 
         stopShooterServos();
     }

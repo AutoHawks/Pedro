@@ -3,18 +3,15 @@ package org.firstinspires.ftc.teamcode;
 // Pedro pathing library imports used to define robot motion and autonomous commands.
 import com.pedropathing.api.Paths;
 import com.pedropathing.api.PoseFactory;
-import com.pedropathing.follower.Follower;
 import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.Scheduler;
 import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
-import com.qualcomm.robotcore.hardware.CRServo;
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.util.ElapsedTime;
-import org.firstinspires.ftc.teamcode.pedro.Constants;
+import org.firstinspires.ftc.teamcode.subsystems.AutoShooterSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.PedroDriveSubsystem;
 
 // Static imports make the autonomous scheduling calls easier to read.
 import static com.pedropathing.ivy.Scheduler.schedule;
@@ -26,11 +23,8 @@ import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 public class highSideLeftBlue extends LinearOpMode {
 
     // The robot follower object handles movement and tracking during autonomous execution.
-    private Follower follower;
-    private DcMotorEx shooter;
-    private CRServo shooterServo;
-    private CRServo shooterServo2;
-    private DcMotorEx shooterIntake;
+    private PedroDriveSubsystem drive;
+    private AutoShooterSubsystem shooter;
     private final ElapsedTime shootingDelayTimer = new ElapsedTime();
     private boolean feederRunning;
 
@@ -55,10 +49,10 @@ public class highSideLeftBlue extends LinearOpMode {
     // Builds the full autonomous routine by chaining several path-following commands in order.
     private Command autoRoutine() {
         return sequential(
-                follow(follower, path1()),
-                follow(follower, path2()),
-                follow(follower, path3()),
-                follow(follower, path4())
+                follow(drive.follower(), path1()),
+                follow(drive.follower(), path2()),
+                follow(drive.follower(), path3()),
+                follow(drive.follower(), path4())
         );
     }
 
@@ -68,21 +62,13 @@ public class highSideLeftBlue extends LinearOpMode {
         Scheduler.reset();
 
         // Create a Pedro follower using the robot's drivetrain and sensor configuration.
-        follower = Constants.create(hardwareMap);
-        shooter = hardwareMap.get(DcMotorEx.class, "shooter");
-        shooterServo = hardwareMap.get(CRServo.class, "shooterServo");
-        shooterServo2 = hardwareMap.get(CRServo.class, "shooterServo2");
-        shooterIntake = hardwareMap.get(DcMotorEx.class, "shooterIntake");
-
-        shooter.setDirection(DcMotor.Direction.FORWARD);
-        shooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        shooter.setVelocityPIDFCoefficients(300, 0, 0, 10);
+        drive = PedroDriveSubsystem.primary(hardwareMap);
+        shooter = new AutoShooterSubsystem(hardwareMap);
         stopShooter();
 
         // Place the robot at the starting coordinate before the match begins.
-        follower.setPose(start);
-        follower.update();
+        drive.setPose(start);
+        drive.update();
 
         // Tell the driver station the robot is ready and wait for the start signal.
         telemetry.addData("Status", "Initialized");
@@ -104,16 +90,16 @@ public class highSideLeftBlue extends LinearOpMode {
         // Schedule the move sequence and then keep updating the follower and scheduler during the match.
         schedule(autoRoutine());
         while (opModeIsActive()) {
-            follower.update();
+            drive.update();
             Scheduler.execute();
 
             // Report current robot position and heading for debugging and tuning.
-            telemetry.addData("x", follower.pose().x());
-            telemetry.addData("y", follower.pose().y());
-            telemetry.addData("heading", follower.pose().heading());
-            if (follower.currentPath() != null) {
-                telemetry.addData("Path distance remaining", follower.distanceToEndpoint());
-                telemetry.addData("Path number", follower.pathIndex());
+            telemetry.addData("x", drive.pose().x());
+            telemetry.addData("y", drive.pose().y());
+            telemetry.addData("heading", drive.pose().heading());
+            if (drive.hasCurrentPath()) {
+                telemetry.addData("Path distance remaining", drive.distanceToEndpoint());
+                telemetry.addData("Path number", drive.pathIndex());
             }
             telemetry.update();
         }
@@ -131,15 +117,13 @@ public class highSideLeftBlue extends LinearOpMode {
             while (opModeIsActive() && shootingDelayTimer.milliseconds() < SHOOTING_DELAY_MS) {
                 shooter.setVelocity(LAUNCHER_TARGET_VELOCITY);
 
-                if (!feederRunning && shooter.getVelocity() >= LAUNCHER_MIN_VELOCITY) {
-                    shooterServo.setPower(-1);
-                    shooterServo2.setPower(1);
-                    shooterIntake.setPower(INTAKE_FEED_POWER);
+                if (!feederRunning && shooter.velocity() >= LAUNCHER_MIN_VELOCITY) {
+                    shooter.startFeeding(INTAKE_FEED_POWER);
                     feederRunning = true;
                 }
 
                 telemetry.addData("Shooting", feederRunning ? "Feeding" : "Spinning up");
-                telemetry.addData("Shooter velocity", shooter.getVelocity());
+                telemetry.addData("Shooter velocity", shooter.velocity());
                 telemetry.update();
                 idle();
             }
@@ -149,10 +133,7 @@ public class highSideLeftBlue extends LinearOpMode {
     }
 
     private void stopShooter() {
-        shooter.setVelocity(0);
-        shooterServo.setPower(0);
-        shooterServo2.setPower(0);
-        shooterIntake.setPower(0);
+        shooter.stop();
         feederRunning = false;
     }
 

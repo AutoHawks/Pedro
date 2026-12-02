@@ -2,22 +2,22 @@
 package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.hardware.limelightvision.LLResult;
-import com.qualcomm.hardware.limelightvision.Limelight3A;
 
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorEx;
 
-import com.pedropathing.follower.Follower;
 import com.pedropathing.math.Pose;
 import com.pedropathing.api.PoseFactory;
 import com.pedropathing.paths.Path;
 
 import static com.pedropathing.api.Paths.line;
 
-import org.firstinspires.ftc.teamcode.pedro.Constants;
+import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.PedroDriveSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.TransferSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.LimelightSubsystem;
 
 @Autonomous(name = "Test", group = "BioBuzz")
 
@@ -44,21 +44,15 @@ public class Test extends LinearOpMode {
     // ===============================
 
     // Pedro Pathing follower used to track the robot along each path.
-    Follower follower;
+    PedroDriveSubsystem drive;
+    DriveSubsystem alignmentDrive;
 
     // Limelight used to center the robot on the pollen target.
-    Limelight3A limelight;
+    LimelightSubsystem limelight;
 
     // Shooter and intake motors.
-    DcMotorEx shooter;
-
-    DcMotorEx shooterIntake;
-
-    // Mecanum motors for Limelight alignment
-    DcMotor leftFront;
-    DcMotor rightFront;
-    DcMotor leftRear;
-    DcMotor rightRear;
+    ShooterSubsystem shooter;
+    TransferSubsystem transfer;
 
     // ===============================
     // POSES
@@ -117,58 +111,33 @@ public class Test extends LinearOpMode {
     public void runOpMode() {
 
         // Pedro Pathing
-        follower = Constants.create(hardwareMap);
+        drive = PedroDriveSubsystem.primary(hardwareMap);
+        alignmentDrive = new DriveSubsystem(hardwareMap);
 
         // Mechanisms
-        shooter = hardwareMap.get(
-                DcMotorEx.class, "shooter"
-        );
-
-        shooterIntake = hardwareMap.get(
-                DcMotorEx.class, "shooterIntake"
-        );
-
-        // Drivetrain
-        leftFront = hardwareMap.get(
-                DcMotor.class, "leftFront"
-        );
-
-        rightFront = hardwareMap.get(
-                DcMotor.class, "rightFront"
-        );
-
-        leftRear = hardwareMap.get(
-                DcMotor.class, "leftRear"
-        );
-
-        rightRear = hardwareMap.get(
-                DcMotor.class, "rightRear"
-        );
+        shooter = new ShooterSubsystem(hardwareMap);
+        transfer = new TransferSubsystem(hardwareMap);
 
         // Limelight 3A
-        limelight = hardwareMap.get(
-                Limelight3A.class, "limelight"
+        limelight = new LimelightSubsystem(
+                hardwareMap,
+                new String[]{"limelight"},
+                "limelight",
+                "172.29.0.1",
+                "172.29.",
+                100,
+                YELLOW_PIPELINE,
+                false
         );
 
-        // Configure the camera before starting its polling loop.
-        limelight.setPollRateHz(100);
-        limelight.pipelineSwitch(YELLOW_PIPELINE);
         limelight.start();
 
-        // Set motor directions as needed for your robot
-        leftFront.setDirection(DcMotor.Direction.REVERSE);
-        leftRear.setDirection(DcMotor.Direction.REVERSE);
-
         // Configure the shooter for velocity-controlled operation.
-        shooter.setDirection(DcMotor.Direction.FORWARD);
-        shooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        shooter.setVelocityPIDFCoefficients(300, 0, 0, 10);
-        shooter.setVelocity(0);
-        shooterIntake.setPower(0);
+        shooter.configureVelocityControl();
+        shooter.stop();
 
         // Set starting position
-        follower.setPose(start);
+        drive.setPose(start);
 
         // Create Pedro paths
         moveToPollen = line(start, point1)
@@ -180,6 +149,7 @@ public class Test extends LinearOpMode {
         // Show readiness while waiting for the start command.
         telemetry.addLine("BioBuzz Initialized");
         telemetry.addLine("Ready to start");
+        telemetry.addData("Limelight", limelight.isReady() ? "Ready" : limelight.error());
         telemetry.update();
 
         waitForStart();
@@ -198,10 +168,10 @@ public class Test extends LinearOpMode {
             // Telemetry
             telemetry.addData("Current State", currentState);
             telemetry.addData(
-                    "Pedro X", follower.pose().x()
+                    "Pedro X", drive.pose().x()
             );
             telemetry.addData(
-                    "Pedro Y", follower.pose().y()
+                    "Pedro Y", drive.pose().y()
             );
 
             telemetry.update();
@@ -247,7 +217,7 @@ public class Test extends LinearOpMode {
                     shooter.setPower(0);
 
                     // Move to pollen area
-                    follower.follow(moveToPollen);
+                    drive.follower().follow(moveToPollen);
 
                     setState(State.MOVE_TO_POLLEN);
                 }
@@ -261,9 +231,9 @@ public class Test extends LinearOpMode {
             case MOVE_TO_POLLEN:
 
                 // Continue updating localization while following the path.
-                follower.update();
+                drive.update();
 
-                if (!follower.isBusy()) {
+                if (!drive.isBusy()) {
 
                     setState(State.AIM_WITH_LIMELIGHT);
                 }
@@ -299,13 +269,13 @@ public class Test extends LinearOpMode {
             case INTAKE:
 
                 // Run the intake during the intake phase.
-                shooterIntake.setPower(0.5);
+                transfer.setPower(0.5);
 
                 if (stateTime() >= INTAKE_TIME) {
 
-                    shooterIntake.setPower(0);
+                    transfer.stop();
 
-                    follower.follow(moveToPark);
+                    drive.follower().follow(moveToPark);
 
                     setState(State.PARK);
                 }
@@ -319,9 +289,9 @@ public class Test extends LinearOpMode {
             case PARK:
 
                 // Finish the parking path before ending the routine.
-                follower.update();
+                drive.update();
 
-                if (!follower.isBusy()) {
+                if (!drive.isBusy()) {
 
                     setState(State.FINISHED);
                 }
@@ -347,7 +317,7 @@ public class Test extends LinearOpMode {
     boolean aimAtPollen() {
 
         // Read the latest camera result without blocking the state machine.
-        LLResult result = limelight.getLatestResult();
+        LLResult result = limelight.pollLatestResult();
 
         if (result == null || !result.isValid()) {
 
@@ -397,32 +367,13 @@ public class Test extends LinearOpMode {
     ) {
 
         // Calculate each wheel command from the requested mecanum motion.
-        double fl = forward + strafe + turn;
-        double fr = forward - strafe - turn;
-        double bl = forward - strafe + turn;
-        double br = forward + strafe - turn;
-
-        double max = Math.max(
-                1.0,
-                Math.max(
-                        Math.max(Math.abs(fl), Math.abs(fr)),
-                        Math.max(Math.abs(bl), Math.abs(br))
-                )
-        );
-
-        leftFront.setPower(fl / max);
-        rightFront.setPower(fr / max);
-        leftRear.setPower(bl / max);
-        rightRear.setPower(br / max);
+        alignmentDrive.drive(forward, strafe, turn);
     }
 
     void stopDrive() {
 
         // Stop every drivetrain motor before changing activities.
-        leftFront.setPower(0);
-        rightFront.setPower(0);
-        leftRear.setPower(0);
-        rightRear.setPower(0);
+        alignmentDrive.stop();
     }
 
     void stopRobot() {
@@ -430,7 +381,7 @@ public class Test extends LinearOpMode {
         // Stop the drivetrain and every mechanism when the op mode ends.
         stopDrive();
 
-        shooter.setPower(0);
-        shooterIntake.setPower(0);
+        shooter.stop();
+        transfer.stop();
     }
 }

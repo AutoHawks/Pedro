@@ -2,68 +2,35 @@ package org.firstinspires.ftc.teamcode;
 
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorEx;
-import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
+
 import org.firstinspires.ftc.robotcore.external.JavaUtil;
+import org.firstinspires.ftc.teamcode.subsystems.BlockerSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.TransferSubsystem;
 
 @TeleOp(name = "pidShooter2p")
 public class pidShooter2p extends LinearOpMode {
-
-    private DcMotor leftRear;
-    private DcMotor leftFront;
-    private DcMotor rightRear;
-    private DcMotor rightFront;
-    private DcMotorEx shooter;
-    private DcMotor intake;
-    private DcMotor shooterIntake;
-    private CRServo intakeServoL;
-    private CRServo intakeServoR;
-    private Servo blocker;
-    private boolean blockerOpen;
-
     @Override
     public void runOpMode() {
-        ElapsedTime runtime;
-        float axial;
-        float lateral;
-        float yaw;
-        float leftFrontPower;
-        float rightFrontPower;
-        float leftRearPower;
-        float backRightPower;
-        double max;
-
-        leftRear = hardwareMap.get(DcMotor.class, "leftRear");
-        leftFront = hardwareMap.get(DcMotor.class, "leftFront");
-        rightRear = hardwareMap.get(DcMotor.class, "rightRear");
-        rightFront = hardwareMap.get(DcMotor.class, "rightFront");
-        shooter = hardwareMap.get(DcMotorEx.class, "shooter");
-        intake = hardwareMap.get(DcMotor.class, "intake");
-        shooterIntake = hardwareMap.get(DcMotor.class, "shooterIntake");
-        intakeServoL = hardwareMap.get(CRServo.class, "intakeServoL");
-        intakeServoR = hardwareMap.get(CRServo.class, "intakeServoR");
-        blocker = hardwareMap.get(Servo.class, "blocker");
-        blocker.setDirection(Servo.Direction.REVERSE);
-        blocker.setPosition(0);
-        blockerOpen = false;
-
-        initMotors();
-        runtime = new ElapsedTime();
-
-        leftRear.setDirection(DcMotor.Direction.REVERSE);
-        leftFront.setDirection(DcMotor.Direction.REVERSE);
-        rightRear.setDirection(DcMotor.Direction.FORWARD);
-        rightFront.setDirection(DcMotor.Direction.FORWARD);
+        DriveSubsystem drive = new DriveSubsystem(hardwareMap);
+        ShooterSubsystem shooter = new ShooterSubsystem(hardwareMap);
+        IntakeSubsystem intake = new IntakeSubsystem(hardwareMap);
+        TransferSubsystem transfer = new TransferSubsystem(hardwareMap);
+        BlockerSubsystem blocker = new BlockerSubsystem(hardwareMap);
+        shooter.configureVelocityControl(DcMotor.ZeroPowerBehavior.FLOAT);
+        ElapsedTime runtime = new ElapsedTime();
+        boolean blockerOpen = false;
 
         telemetry.addData("Status", "Initialized");
         telemetry.update();
         waitForStart();
         runtime.reset();
 
-        if (opModeIsActive()) {
+        try {
             while (opModeIsActive()) {
                 if (gamepad2.xWasPressed()) {
                     shooter.setVelocity(1100);
@@ -72,87 +39,50 @@ public class pidShooter2p extends LinearOpMode {
                 }
 
                 if (gamepad2.left_trigger > 0.1) {
-                    blocker.setPosition(0);
+                    blocker.close();
                     blockerOpen = false;
                 } else if (gamepad2.leftBumperWasPressed()) {
-                    blocker.setPosition(0.5);
+                    blocker.open();
                     blockerOpen = true;
                 }
 
                 if (gamepad2.y) {
-                    intake.setPower(-1);
-                    intakeServoL.setPower(1);
-                    intakeServoR.setPower(-1);
+                    intake.runIn();
                 } else if (gamepad2.b) {
-                    intake.setPower(0);
-                    intakeServoL.setPower(0);
-                    intakeServoR.setPower(0);
+                    intake.stop();
                 }
 
                 if (gamepad2.right_bumper) {
-                    shooterIntake.setPower(0.5);
+                    transfer.setPower(0.5);
                 } else if (gamepad2.rightTriggerWasPressed()) {
-                    shooterIntake.setPower(0);
+                    transfer.stop();
                 }
 
-                telemetry.addData("Shooter Velocity", shooter.getVelocity());
-                telemetry.addData(
-                        "Shooter Motor",
-                        Math.abs(shooter.getVelocity()) > 50 ? "ON" : "OFF"
+                DriveSubsystem.WheelPowers powers = drive.drive(
+                        -gamepad1.left_stick_y,
+                        gamepad1.left_stick_x,
+                        gamepad1.right_stick_x
                 );
+
+                telemetry.addData("Shooter Velocity", shooter.velocity());
+                telemetry.addData("Shooter Motor",
+                        Math.abs(shooter.velocity()) > 50 ? "ON" : "OFF");
                 telemetry.addData("Blocker", blockerOpen ? "open" : "closed");
-
-                axial = -gamepad1.left_stick_y;
-                lateral = -gamepad1.left_stick_x;
-                yaw = gamepad1.right_stick_x;
-                leftFrontPower = axial + lateral + yaw;
-                rightFrontPower = (axial - lateral) - yaw;
-                leftRearPower = (axial - lateral) + yaw;
-                backRightPower = (axial + lateral) - yaw;
-                max = JavaUtil.maxOfList(JavaUtil.createListWith(
-                        Math.abs(leftFrontPower),
-                        Math.abs(rightFrontPower),
-                        Math.abs(leftRearPower),
-                        Math.abs(backRightPower)
-                ));
-                if (max > 1) {
-                    leftFrontPower = (float) (leftFrontPower / max);
-                    rightFrontPower = (float) (rightFrontPower / max);
-                    leftRearPower = (float) (leftRearPower / max);
-                    backRightPower = (float) (backRightPower / max);
-                }
-
-                leftRear.setPower(leftFrontPower);
-                rightRear.setPower(rightFrontPower);
-                leftFront.setPower(leftRearPower);
-                rightFront.setPower(backRightPower);
                 telemetry.addData("Status", "Run Time: " + runtime);
                 telemetry.addData("Front left/Right",
-                        JavaUtil.formatNumber(leftFrontPower, 4, 2) + ", "
-                                + JavaUtil.formatNumber(rightFrontPower, 4, 2));
+                        JavaUtil.formatNumber(powers.frontLeft, 4, 2) + ", "
+                                + JavaUtil.formatNumber(powers.frontRight, 4, 2));
                 telemetry.addData("Back left/Right",
-                        JavaUtil.formatNumber(leftRearPower, 4, 2) + ", "
-                                + JavaUtil.formatNumber(backRightPower, 4, 2));
+                        JavaUtil.formatNumber(powers.backLeft, 4, 2) + ", "
+                                + JavaUtil.formatNumber(powers.backRight, 4, 2));
                 telemetry.update();
             }
+        } finally {
+            drive.stop();
+            shooter.stop();
+            intake.stop();
+            transfer.stop();
+            blocker.close();
         }
-        shooterIntake.setPower(0);
-    }
-
-    private void initMotors() {
-        shooter.setDirection(DcMotor.Direction.FORWARD);
-        leftFront.setDirection(DcMotor.Direction.REVERSE);
-        leftRear.setDirection(DcMotor.Direction.REVERSE);
-        shooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        shooter.setVelocityPIDFCoefficients(300, 0, 0, 10);
-        leftFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        leftRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        rightRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
-        shooter.setVelocity(0);
-        intake.setDirection(DcMotor.Direction.REVERSE);
-        intake.setPower(0);
-        shooterIntake.setPower(0);
     }
 }
