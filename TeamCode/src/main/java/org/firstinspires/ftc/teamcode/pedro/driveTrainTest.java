@@ -1,14 +1,10 @@
 package org.firstinspires.ftc.teamcode.pedro;
 
-import com.pedropathing.drivetrain.DrivePowers;
-import com.pedropathing.drivetrain.Drivetrain;
-import com.pedropathing.localization.Localizer;
 import com.pedropathing.math.Pose;
-import com.pedropathing.revhub.drivetrains.Mecanum;
-import com.pedropathing.revhub.localizers.PinpointLocalizer;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.util.ElapsedTime;
+import org.firstinspires.ftc.teamcode.subsystems.PedroOdometryDriveSubsystem;
 
 @TeleOp(name = "Drive Train Test", group = "Test")
 public class driveTrainTest extends LinearOpMode {
@@ -17,9 +13,12 @@ public class driveTrainTest extends LinearOpMode {
 
     @Override
     public void runOpMode() {
-        Drivetrain drivetrain = new Mecanum(hardwareMap, Constants.drivetrainConfig);
-        Localizer localizer = new PinpointLocalizer(hardwareMap, Constants.localizerConfig);
-        localizer.setPose(Pose.zero());
+        PedroOdometryDriveSubsystem drive = new PedroOdometryDriveSubsystem(
+                hardwareMap,
+                Constants.drivetrainConfig,
+                Constants.localizerConfig
+        );
+        drive.setPose(Pose.zero());
 
         telemetry.addLine("Left stick: move | Right stick X: turn");
         telemetry.addLine("Measured movement uses Pinpoint odometry.");
@@ -30,9 +29,9 @@ public class driveTrainTest extends LinearOpMode {
             return;
         }
 
-        localizer.setPose(Pose.zero());
-        localizer.update();
-        Pose samplePose = localizer.pose();
+        drive.setPose(Pose.zero());
+        drive.update();
+        Pose samplePose = drive.pose();
         ElapsedTime sampleTimer = new ElapsedTime();
         double forwardVelocity = 0;
         double strafeVelocity = 0;
@@ -42,11 +41,11 @@ public class driveTrainTest extends LinearOpMode {
             double strafeInput = -gamepad1.left_stick_x;
             double turnInput = -gamepad1.right_stick_x;
 
-            drivetrain.drive(new DrivePowers(forwardInput, strafeInput, turnInput), true);
-            localizer.update();
+            drive.drive(forwardInput, strafeInput, turnInput);
+            drive.update();
 
             if (sampleTimer.seconds() >= MOTION_SAMPLE_SECONDS) {
-                Pose currentPose = localizer.pose();
+                Pose currentPose = drive.pose();
                 double elapsedSeconds = sampleTimer.seconds();
                 double deltaX = currentPose.x() - samplePose.x();
                 double deltaY = currentPose.y() - samplePose.y();
@@ -67,9 +66,10 @@ public class driveTrainTest extends LinearOpMode {
             telemetry.addData("Measured forward", "%.2f in/s", forwardVelocity);
             telemetry.addData("Measured strafe", "%.2f in/s", strafeVelocity);
             telemetry.addData("Position (X, Y)", "%.1f, %.1f in",
-                    localizer.pose().x(), localizer.pose().y());
+                    drive.pose().x(), drive.pose().y());
             telemetry.update();
         }
+        drive.stop();
     }
 
     private String motionDirection(double forwardVelocity, double strafeVelocity) {

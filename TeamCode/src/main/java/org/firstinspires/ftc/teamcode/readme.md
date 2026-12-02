@@ -2,9 +2,26 @@
 
 Welcome!
 
-This module, TeamCode, is the place where you will write/paste the code for your team's
-robot controller App. This module is currently empty (a clean slate) but the
-process for adding OpModes is straightforward.
+## Robot code architecture
+
+Robot opmodes live in `org.firstinspires.ftc.teamcode` and coordinate behavior;
+hardware mapping and mechanism control live in `org.firstinspires.ftc.teamcode.subsystems`.
+
+- `DriveSubsystem` owns manual mecanum motor mapping, setup, mixing, and stopping.
+- `PedroDriveSubsystem` owns Pedro Pathing follower setup and localization updates.
+- `PedroOdometryDriveSubsystem` supports manual drive and odometry tests.
+- `ShooterSubsystem`, `FeederSubsystem`, `IntakeSubsystem`, and `TransferSubsystem`
+  own their respective motors and servos. `AutoShooterSubsystem` composes shooter,
+  feeder, and transfer control for autonomous preload firing.
+- `LimelightSubsystem` owns camera discovery, startup, polling, pipeline control,
+  and shutdown. Target selection and aiming remain in the targeting opmode.
+
+Robot-specific tuning values remain in `pedro.Constants` and `pedro.Constants2`;
+Pedro Pathing tuner procedures remain under `pedro.procedures`.
+
+This module, TeamCode, contains the code for your team's robot controller app.
+Robot opmodes and reusable subsystems are organized separately so each opmode can
+coordinate behavior without owning hardware setup.
 
 ## Creating your own OpModes
 

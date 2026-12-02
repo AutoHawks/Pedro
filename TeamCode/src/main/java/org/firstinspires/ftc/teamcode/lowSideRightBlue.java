@@ -3,7 +3,6 @@ package org.firstinspires.ftc.teamcode;
 import com.pedropathing.api.Paths;
 
 import com.pedropathing.api.PoseFactory;
-import com.pedropathing.follower.Follower;
 import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
 import com.pedropathing.ivy.Command;
@@ -13,20 +12,15 @@ import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
-import com.qualcomm.robotcore.hardware.CRServo;
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
-import org.firstinspires.ftc.teamcode.pedro.Constants;
+import org.firstinspires.ftc.teamcode.subsystems.AutoShooterSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.PedroDriveSubsystem;
 
 @Autonomous(name = "lowSideRightBlue", group = "Autonomous")
 public class lowSideRightBlue extends LinearOpMode {
-    private Follower follower;
-    private DcMotorEx shooter;
-    private CRServo shooterServo;
-    private CRServo shooterServo2;
-    private DcMotorEx shooterIntake;
+    private PedroDriveSubsystem drive;
+    private AutoShooterSubsystem shooter;
     private final ElapsedTime shootingDelayTimer = new ElapsedTime();
     private boolean feederRunning;
 
@@ -48,28 +42,20 @@ public class lowSideRightBlue extends LinearOpMode {
     // Autonomous routine
     public Command autoRoutine() {
         return sequential(
-                follow(follower, path1()),
-                follow(follower, path2())
+                follow(drive.follower(), path1()),
+                follow(drive.follower(), path2())
         );
     }
 
     @Override
     public void runOpMode() {
         Scheduler.reset();
-        follower = Constants.create(hardwareMap);
-        shooter = hardwareMap.get(DcMotorEx.class, "shooter");
-        shooterServo = hardwareMap.get(CRServo.class, "shooterServo");
-        shooterServo2 = hardwareMap.get(CRServo.class, "shooterServo2");
-        shooterIntake = hardwareMap.get(DcMotorEx.class, "shooterIntake");
-
-        shooter.setDirection(DcMotor.Direction.FORWARD);
-        shooter.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        shooter.setVelocityPIDFCoefficients(300, 0, 0, 10);
+        drive = PedroDriveSubsystem.primary(hardwareMap);
+        shooter = new AutoShooterSubsystem(hardwareMap);
         stopShooter();
 
-        follower.setPose(start);
-        follower.update();
+        drive.setPose(start);
+        drive.update();
 
         waitForStart();
 
@@ -92,16 +78,16 @@ public class lowSideRightBlue extends LinearOpMode {
         schedule(autoRoutine());
 
         while (opModeIsActive()) {
-            follower.update();
+            drive.update();
             Scheduler.execute();
 
-            telemetry.addData("x", follower.pose().x());
-            telemetry.addData("y", follower.pose().y());
-            telemetry.addData("heading", follower.pose().heading());
+            telemetry.addData("x", drive.pose().x());
+            telemetry.addData("y", drive.pose().y());
+            telemetry.addData("heading", drive.pose().heading());
 
-            if (follower.currentPath() != null) {
-                telemetry.addData("Current path distance remaining", follower.distanceToEndpoint());
-                telemetry.addData("Path number", follower.pathIndex());
+            if (drive.hasCurrentPath()) {
+                telemetry.addData("Current path distance remaining", drive.distanceToEndpoint());
+                telemetry.addData("Path number", drive.pathIndex());
             }
 
             telemetry.update();
@@ -121,15 +107,13 @@ public class lowSideRightBlue extends LinearOpMode {
             while (opModeIsActive() && shootingDelayTimer.milliseconds() < SHOOTING_DELAY_MS) {
                 shooter.setVelocity(LAUNCHER_TARGET_VELOCITY);
 
-                if (!feederRunning && shooter.getVelocity() >= LAUNCHER_MIN_VELOCITY) {
-                    shooterServo.setPower(-1);
-                    shooterServo2.setPower(1);
-                    shooterIntake.setPower(INTAKE_FEED_POWER);
+                if (!feederRunning && shooter.velocity() >= LAUNCHER_MIN_VELOCITY) {
+                    shooter.startFeeding(INTAKE_FEED_POWER);
                     feederRunning = true;
                 }
 
                 telemetry.addData("Shooting", feederRunning ? "Feeding" : "Spinning up");
-                telemetry.addData("Shooter velocity", shooter.getVelocity());
+                telemetry.addData("Shooter velocity", shooter.velocity());
                 telemetry.update();
                 idle();
             }
@@ -139,10 +123,7 @@ public class lowSideRightBlue extends LinearOpMode {
     }
 
     private void stopShooter() {
-        shooter.setVelocity(0);
-        shooterServo.setPower(0);
-        shooterServo2.setPower(0);
-        shooterIntake.setPower(0);
+        shooter.stop();
         feederRunning = false;
     }
 

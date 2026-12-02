@@ -132,30 +132,26 @@
  *                                 objects; the int is the ID gate (-1 = any)
  *     orderTargets(List)          the strategy you chose
  *     aimTurn(LLTarget, long)     the turn command, in -1..1
- *     drive(axial, lateral, yaw)  the mecanum mixer, with YAW_SIGN in it
+ *     DriveSubsystem              the mecanum mixer and motor output
  *
  *   Then in your loop:
  *
  *     List<LLTarget> targets = buildTargets(result, -1);
  *     orderTargets(targets);
  *     double turn = targets.isEmpty() ? 0.0 : aimTurn(targets.get(0), now);
- *     drive(axial, lateral, turn);        // turn > 0 = clockwise / right
+ *     driveSubsystem.drive(axial, lateral, turn); // turn > 0 = clockwise / right
  *
- *   This file is deliberately not a subclass of anything, so it can be copied
- *   into any project without dragging a base class along.
+ *   This opmode uses the team's shared drive and Limelight subsystems for hardware access.
  *
  * ---------------------------------------------------------------------------
  * PORTABILITY
  * ---------------------------------------------------------------------------
- *   Self-contained: only the FTC SDK and a Limelight 3A are needed. The device
- *   is found by any of the names below, by any Limelight3A in the robot
- *   configuration, or by a direct Ethernet-over-USB connection at 172.29.0.1
- *   when the configuration does not list it yet.
+ *   LimelightSubsystem finds a Limelight3A by the names below, by any
+ *   Limelight3A in the robot configuration, or by a direct Ethernet-over-USB
+ *   connection at 172.29.0.1 when the configuration does not list it yet.
  *
- *   The drive motors are found the same way, by candidate name lists, so the
- *   file moves between robots unchanged as long as one of the listed names
- *   exists in the configuration. A robot with no drive motors still runs the
- *   camera half.
+ *   DriveSubsystem finds the drive motors by candidate name lists, so a robot
+ *   with no drive motors can still run the camera half.
  *
  *   OnBotJava needs the file name and the class name to match, so this file is
  *   "apriltagtargeting.java" with class "apriltagtargeting". In Android Studio
@@ -167,28 +163,21 @@ package org.firstinspires.ftc.teamcode;
 import com.qualcomm.hardware.limelightvision.LLResult;
 import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.LLStatus;
-import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareDevice;
-import com.qualcomm.robotcore.util.SerialNumber;
+
+import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.LimelightSubsystem;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 
-import java.lang.reflect.Constructor;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.InterfaceAddress;
-import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Random;
 import java.util.SortedSet;
@@ -230,8 +219,6 @@ public class apriltagtargeting extends LinearOpMode {
     private static final int    START_PIPELINE    = 0;
 
     // getStatus() is a separate HTTP call, so it is cached.
-    private static final long   STATUS_REFRESH_MS = 1000;
-
     // A tag that drops out for a frame or two should not blank the screen, so
     // the last non-empty list is reused for this long.
     private static final long   HOLD_LAST_MS      = 500;
@@ -312,19 +299,13 @@ public class apriltagtargeting extends LinearOpMode {
     // ---------------------------------------------------------------------
     // State
     // ---------------------------------------------------------------------
-    private Limelight3A limelight;
-    private boolean     limelightReady;
-    private String      limelightError  = "";
-    private String      limelightSource = "";
+    private LimelightSubsystem limelight;
     private int         pipeline        = START_PIPELINE;
 
     // The live ID gate. Starts at the constant above and is changed by the
     // bumpers. -1 means "any tag".
     private int         idGate          = TARGET_ID_GATE;
 
-    private LLStatus cachedStatus;
-    private long     cachedStatusMs;
-    private boolean  cachedStatusValid;
     private long     lastLogMs;
 
     // Last non-empty frame, reused briefly so the display does not flicker.
@@ -347,10 +328,7 @@ public class apriltagtargeting extends LinearOpMode {
 
     // Drivetrain. driveReady stays false when the four motors are not all in
     // the robot configuration; the camera half then runs on its own.
-    private DcMotor leftFront;
-    private DcMotor leftRear;
-    private DcMotor rightFront;
-    private DcMotor rightRear;
+    private DriveSubsystem driveSubsystem;
     private boolean driveReady;
     private String  driveError = "";
 
@@ -423,7 +401,7 @@ public class apriltagtargeting extends LinearOpMode {
             }
         } finally {
             stopDrive();
-            stopLimelight();
+            limelight.stop();
         }
     }
 
@@ -432,128 +410,17 @@ public class apriltagtargeting extends LinearOpMode {
     // ---------------------------------------------------------------------
 
     private void initLimelight() {
-        // 1) Normal path: the Limelight is in the robot configuration.
-        for (String name : LIMELIGHT_NAMES) {
-            try {
-                Limelight3A found = hardwareMap.tryGet(Limelight3A.class, name);
-                if (found != null) {
-                    limelight = found;
-                    limelightSource = "robot config \"" + name + "\"";
-                    break;
-                }
-            } catch (RuntimeException ignored) {
-                // Wrong type or not present; try the next name.
-            }
-        }
-
-        // 2) Any Limelight3A in the configuration, whatever it is called.
-        if (limelight == null) {
-            try {
-                List<Limelight3A> all = hardwareMap.getAll(Limelight3A.class);
-                if (all != null && !all.isEmpty()) {
-                    limelight = all.get(0);
-                    limelightSource = "robot config (auto-found)";
-                }
-            } catch (RuntimeException ignored) {
-                // Fall through to the direct connection.
-            }
-        }
-
-        // 3) Direct connection for configurations that do not list it yet.
-        if (limelight == null) {
-            limelight = connectDirectLimelight();
-        }
-
-        if (limelight == null) {
-            limelightReady = false;
-            if (limelightError.isEmpty()) {
-                limelightError = "No Limelight3A found (config or direct)";
-            }
-            return;
-        }
-
-        try {
-            limelight.setPollRateHz(POLL_RATE_HZ);
-            limelight.pipelineSwitch(pipeline);
-            limelight.start();      // getLatestResult() is empty until this runs
-            limelightReady = true;
-        } catch (RuntimeException e) {
-            limelightError = "Start failed: " + describe(e);
-            limelightReady = false;
-        }
-    }
-
-    /**
-     * Creates a Limelight3A without using the robot configuration, over the
-     * hub's Ethernet-over-USB interface. Reflection keeps this file compiling
-     * on SDK versions that do not expose the internal serial-number class.
-     */
-    private Limelight3A connectDirectLimelight() {
-        String localIp = null;
-        String ifaceName = null;
-
-        try {
-            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            while (interfaces.hasMoreElements()) {
-                NetworkInterface ni = interfaces.nextElement();
-                if (!ni.isUp() || ni.isLoopback()) {
-                    continue;
-                }
-                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
-                    InetAddress address = ia.getAddress();
-                    if (address instanceof Inet4Address) {
-                        String ip = address.getHostAddress();
-                        if (ip.startsWith(LIMELIGHT_SUBNET_PREFIX) && !ip.equals(LIMELIGHT_IP)) {
-                            localIp = ip;
-                            ifaceName = ni.getName();
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            limelightError = "Network scan failed: " + e.getMessage();
-            return null;
-        }
-
-        if (localIp == null) {
-            limelightError = "Limelight not on " + LIMELIGHT_SUBNET_PREFIX
-                    + "x.x; check the USB cable";
-            return null;
-        }
-
-        try {
-            Class<?> serialClass = Class.forName(
-                    "org.firstinspires.ftc.robotcore.internal.usb.EthernetOverUsbSerialNumber");
-            Object serial = serialClass
-                    .getMethod("fromIpAddress", String.class, String.class)
-                    .invoke(null, localIp, ifaceName);
-
-            Constructor<Limelight3A> ctor = Limelight3A.class.getConstructor(
-                    SerialNumber.class, String.class, InetAddress.class);
-            Limelight3A direct = ctor.newInstance(
-                    serial, LIMELIGHT_OBJECT_NAME, InetAddress.getByName(LIMELIGHT_IP));
-
-            limelightSource = "direct " + ifaceName + " " + localIp + " -> " + LIMELIGHT_IP;
-            return direct;
-        } catch (Throwable t) {
-            limelightError = "Direct connect failed: " + describe(t);
-            return null;
-        }
-    }
-
-    private void stopLimelight() {
-        if (limelight != null) {
-            try {
-                limelight.stop();
-            } catch (RuntimeException ignored) {
-                // Nothing useful to do while shutting down.
-            }
-        }
-    }
-
-    private static String describe(Throwable t) {
-        String message = t.getMessage();
-        return t.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+        limelight = new LimelightSubsystem(
+                hardwareMap,
+                LIMELIGHT_NAMES,
+                LIMELIGHT_OBJECT_NAME,
+                LIMELIGHT_IP,
+                LIMELIGHT_SUBNET_PREFIX,
+                POLL_RATE_HZ,
+                pipeline,
+                true
+        );
+        limelight.start();
     }
 
     // ---------------------------------------------------------------------
@@ -568,69 +435,15 @@ public class apriltagtargeting extends LinearOpMode {
      * never touched.
      */
     private void initDrive() {
-        leftFront  = findMotor(LEFT_FRONT_NAMES);
-        leftRear   = findMotor(LEFT_REAR_NAMES);
-        rightFront = findMotor(RIGHT_FRONT_NAMES);
-        rightRear  = findMotor(RIGHT_REAR_NAMES);
-
-        if (leftFront == null || leftRear == null
-                || rightFront == null || rightRear == null) {
-            driveReady = false;
-            driveError = "missing " + missingMotors();
-            return;
-        }
-        // The left side is mounted mirrored, so it runs REVERSE. This matches
-        // the stock mecanum configuration and "Limelight: Test"; if a robot
-        // pivots the wrong way, these four lines are the place to look.
-        leftFront.setDirection(DcMotorSimple.Direction.REVERSE);
-        leftRear.setDirection(DcMotorSimple.Direction.REVERSE);
-        rightFront.setDirection(DcMotorSimple.Direction.FORWARD);
-        rightRear.setDirection(DcMotorSimple.Direction.FORWARD);
-
-        // BRAKE, not FLOAT: a pivot that coasts past the deadband is exactly
-        // the overshoot the fine-zone pulses are there to avoid.
-        leftFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        leftRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        rightRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-
-        stopDrive();
-        driveReady = true;
-    }
-
-    /** First name in the list that exists in the configuration, or null. */
-    private DcMotor findMotor(String[] names) {
-        for (String name : names) {
-            try {
-                DcMotor motor = hardwareMap.tryGet(DcMotor.class, name);
-                if (motor != null) {
-                    return motor;
-                }
-            } catch (RuntimeException ignored) {
-                // Wrong type or not present; try the next name.
-            }
-        }
-        return null;
-    }
-
-    /** "leftFront, rightRear" -- the ones that could not be found. */
-    private String missingMotors() {
-        StringBuilder sb = new StringBuilder();
-        appendMissing(sb, "leftFront", leftFront);
-        appendMissing(sb, "leftRear", leftRear);
-        appendMissing(sb, "rightFront", rightFront);
-        appendMissing(sb, "rightRear", rightRear);
-        return sb.toString();
-    }
-
-    private static void appendMissing(StringBuilder sb, String name, DcMotor motor) {
-        if (motor != null) {
-            return;
-        }
-        if (sb.length() > 0) {
-            sb.append(", ");
-        }
-        sb.append(name);
+        driveSubsystem = DriveSubsystem.tryCreate(
+                hardwareMap,
+                LEFT_FRONT_NAMES,
+                LEFT_REAR_NAMES,
+                RIGHT_FRONT_NAMES,
+                RIGHT_REAR_NAMES
+        );
+        driveReady = driveSubsystem.isReady();
+        driveError = driveSubsystem.unavailableReason();
     }
 
     /**
@@ -656,10 +469,16 @@ public class apriltagtargeting extends LinearOpMode {
                     sb.append(" (").append(device.getClass().getSimpleName()).append(")");
                 }
             }
+
             return sb.toString();
         } catch (RuntimeException e) {
             return "unreadable (" + describe(e) + ")";
         }
+    }
+
+    private static String describe(Throwable throwable) {
+        String message = throwable.getMessage();
+        return throwable.getClass().getSimpleName() + (message == null ? "" : ": " + message);
     }
 
     /**
@@ -695,39 +514,12 @@ public class apriltagtargeting extends LinearOpMode {
      */
     private void drive(double axial, double lateral, double yaw) {
         double y = yaw * YAW_SIGN;
-
-        double fl = axial + lateral + y;
-        double fr = axial - lateral - y;
-        double bl = axial - lateral + y;
-        double br = axial + lateral - y;
-
-        double max = Math.max(Math.max(Math.abs(fl), Math.abs(fr)),
-                Math.max(Math.abs(bl), Math.abs(br)));
-        if (max > 1.0) {
-            fl /= max;
-            fr /= max;
-            bl /= max;
-            br /= max;
-        }
-
-        leftFront.setPower(fl);
-        rightFront.setPower(fr);
-        leftRear.setPower(bl);
-        rightRear.setPower(br);
+        driveSubsystem.drive(axial, lateral, y);
     }
 
     private void stopDrive() {
-        if (leftFront != null) {
-            leftFront.setPower(0.0);
-        }
-        if (leftRear != null) {
-            leftRear.setPower(0.0);
-        }
-        if (rightFront != null) {
-            rightFront.setPower(0.0);
-        }
-        if (rightRear != null) {
-            rightRear.setPower(0.0);
+        if (driveSubsystem != null) {
+            driveSubsystem.stop();
         }
     }
 
@@ -736,29 +528,7 @@ public class apriltagtargeting extends LinearOpMode {
     // ---------------------------------------------------------------------
 
     private LLResult poll() {
-        if (!limelightReady) {
-            return null;
-        }
-        try {
-            return limelight.getLatestResult();
-        } catch (RuntimeException e) {
-            limelightError = "Poll failed: " + describe(e);
-            return null;
-        }
-    }
-
-    /** getStatus() is an HTTP call, so keep a short-lived copy of it. */
-    private LLStatus cachedStatus() {
-        if (limelight == null || !limelightReady) {
-            return null;
-        }
-        long now = System.currentTimeMillis();
-        if (!cachedStatusValid || now - cachedStatusMs > STATUS_REFRESH_MS) {
-            cachedStatus = limelight.getStatus();
-            cachedStatusMs = now;
-            cachedStatusValid = cachedStatus != null;
-        }
-        return cachedStatus;
+        return limelight.pollLatestResult();
     }
 
     // ---------------------------------------------------------------------
@@ -1126,7 +896,7 @@ public class apriltagtargeting extends LinearOpMode {
         }
         prevY = gamepad1.y;
 
-        if (!limelightReady) {
+        if (!limelight.isReady()) {
             return;
         }
 
@@ -1153,8 +923,7 @@ public class apriltagtargeting extends LinearOpMode {
             System.out.println("[Target] held target dropped");
         }
         if (gamepad1.a && !prevA) {
-            limelight.stop();
-            limelight.start();
+            limelight.restartStream();
             System.out.println("[Target] stream restarted");
         }
 
@@ -1169,7 +938,7 @@ public class apriltagtargeting extends LinearOpMode {
 
     private void changePipeline(int delta) {
         pipeline = (pipeline + delta + PIPELINE_COUNT) % PIPELINE_COUNT;
-        limelight.pipelineSwitch(pipeline);
+        limelight.setPipeline(pipeline);
         heldTargets = null;
         System.out.println("[Target] pipeline " + pipeline);
     }
@@ -1180,9 +949,9 @@ public class apriltagtargeting extends LinearOpMode {
 
     private void show(LLResult raw, List<LLTarget> ordered, LLTarget chosen,
                       double turn, double applied) {
-        telemetry.addData("Limelight", limelightReady
-                ? "OK  " + limelightSource
-                : "NOT READY " + limelightError);
+        telemetry.addData("Limelight", limelight.isReady()
+                ? "OK  " + limelight.source()
+                : "NOT READY " + limelight.error());
 
         // The drive line is deliberately near the top: it is the state that
         // decides whether the robot can move.
@@ -1196,7 +965,7 @@ public class apriltagtargeting extends LinearOpMode {
             telemetry.addData("Config devices", configuredDeviceNames());
         }
 
-        LLStatus status = cachedStatus();
+        LLStatus status = limelight.cachedStatus();
         if (status != null) {
             telemetry.addData("Camera", String.format(
                     "pipe %d (%s)  fps %.0f  %.0f C  cpu %.0f%%",
