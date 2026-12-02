@@ -95,9 +95,8 @@
  *   Order       which strategy is compiled in
  *   Gate        the active ID gate and every ID currently visible
  *   Turn        armed/disarmed, and the power actually sent to the wheels
- *   Config motors  every DcMotor name the hub actually has (only shown when
- *               the four drive motors could not be found, so a config typo is
- *               visible on the Driver Station instead of guessed at)
+ *   Config devices every device name and runtime type in this OpMode's
+ *               hardware map (only shown when the drive could not be built)
  *   Target      the chosen tag: family, id, tx/ty, raw area, range
  *   Aim         error, error rate, predicted error, turn command
  *   List        the whole ordered list, first few entries
@@ -173,6 +172,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.HardwareDevice;
 import com.qualcomm.robotcore.util.SerialNumber;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -634,16 +634,14 @@ public class apriltagtargeting extends LinearOpMode {
     }
 
     /**
-     * Every DcMotor name in the robot configuration, sorted, or "none".
+     * Every device name and runtime type in this OpMode's hardware map.
      *
-     * <p>Printed only when the drive could not be built, because that is the
-     * one case where "which motors does the hub actually see?" is the whole
-     * question. It reports the names in the configuration, not the names this
-     * file looks for, so a spelling difference is immediately obvious.
+     * <p>Printed only when the drive could not be built. This distinguishes a
+     * missing motor mapping from an empty or unexpected runtime hardware map.
      */
-    private String configuredMotorNames() {
+    private String configuredDeviceNames() {
         try {
-            SortedSet<String> names = hardwareMap.getAllNames(DcMotor.class);
+            SortedSet<String> names = hardwareMap.getAllNames(HardwareDevice.class);
             if (names == null || names.isEmpty()) {
                 return "none";
             }
@@ -653,6 +651,10 @@ public class apriltagtargeting extends LinearOpMode {
                     sb.append(", ");
                 }
                 sb.append(name);
+                HardwareDevice device = hardwareMap.tryGet(HardwareDevice.class, name);
+                if (device != null) {
+                    sb.append(" (").append(device.getClass().getSimpleName()).append(")");
+                }
             }
             return sb.toString();
         } catch (RuntimeException e) {
@@ -1189,9 +1191,9 @@ public class apriltagtargeting extends LinearOpMode {
                 turnEnabled ? "ARMED" : "off", applied, TURN_MAX_POWER)
                 : "no drive: " + driveError);
         if (!driveReady) {
-            // The names the hub really has, so a typo in the config shows up
-            // next to the names this file wanted.
-            telemetry.addData("Config motors", configuredMotorNames());
+            // Show the actual runtime map to distinguish a wrong device type
+            // from a different or empty hardware configuration.
+            telemetry.addData("Config devices", configuredDeviceNames());
         }
 
         LLStatus status = cachedStatus();
