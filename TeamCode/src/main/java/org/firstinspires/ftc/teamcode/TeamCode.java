@@ -83,9 +83,9 @@ public class TeamCode extends LinearOpMode {
         float axial;
         float lateral;
         float yaw;
-        float frontLeftPower;
-        float frontRightPower;
-        float backLeftPower;
+        float leftFrontPower;
+        float rightFrontPower;
+        float leftRearPower;
         float backRightPower;
         double max;
 
@@ -181,28 +181,28 @@ public class TeamCode extends LinearOpMode {
 
                 // Combine the joystick inputs into each wheel command for mecanum drive.
                 // The values are assigned for each wheel and then normalized so no wheel exceeds 100% power.
-                frontLeftPower = axial + lateral + yaw;
-                frontRightPower = (axial - lateral) - yaw;
-                backLeftPower = (axial - lateral) + yaw;
+                leftFrontPower = axial + lateral + yaw;
+                rightFrontPower = (axial - lateral) - yaw;
+                leftRearPower = (axial - lateral) + yaw;
                 backRightPower = (axial + lateral) - yaw;
-                max = JavaUtil.maxOfList(JavaUtil.createListWith(Math.abs(frontLeftPower), Math.abs(frontRightPower), Math.abs(backLeftPower), Math.abs(backRightPower)));
+                max = JavaUtil.maxOfList(JavaUtil.createListWith(Math.abs(leftFrontPower), Math.abs(rightFrontPower), Math.abs(leftRearPower), Math.abs(backRightPower)));
                 if (max > 1) {
-                    frontLeftPower = (float) (frontLeftPower / max);
-                    frontRightPower = (float) (frontRightPower / max);
-                    backLeftPower = (float) (backLeftPower / max);
+                    leftFrontPower = (float) (leftFrontPower / max);
+                    rightFrontPower = (float) (rightFrontPower / max);
+                    leftRearPower = (float) (leftRearPower / max);
                     backRightPower = (float) (backRightPower / max);
                 }
 
                 // Send the final power commands to the drivetrain motors.
-                leftRear.setPower(frontLeftPower);
-                rightRear.setPower(frontRightPower);
-                leftFront.setPower(backLeftPower);
+                leftRear.setPower(leftFrontPower);
+                rightRear.setPower(rightFrontPower);
+                leftFront.setPower(leftRearPower);
                 rightFront.setPower(backRightPower);
 
                 // Show the elapsed game time and wheel power for debugging in the Driver Station.
                 telemetry.addData("Status", "Run Time: " + runtime);
-                telemetry.addData("Front left/Right", JavaUtil.formatNumber(frontLeftPower, 4, 2) + ", " + JavaUtil.formatNumber(frontRightPower, 4, 2));
-                telemetry.addData("Back  left/Right", JavaUtil.formatNumber(backLeftPower, 4, 2) + ", " + JavaUtil.formatNumber(backRightPower, 4, 2));
+                telemetry.addData("Front left/Right", JavaUtil.formatNumber(leftFrontPower, 4, 2) + ", " + JavaUtil.formatNumber(rightFrontPower, 4, 2));
+                telemetry.addData("Back  left/Right", JavaUtil.formatNumber(leftRearPower, 4, 2) + ", " + JavaUtil.formatNumber(backRightPower, 4, 2));
                 telemetry.update();
             }
         }

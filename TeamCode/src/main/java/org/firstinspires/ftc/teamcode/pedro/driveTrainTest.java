@@ -17,8 +17,8 @@ public class driveTrainTest extends LinearOpMode {
 
     @Override
     public void runOpMode() {
-        Drivetrain drivetrain = new Mecanum(hardwareMap, Constants2.mecanumConfig2);
-        Localizer localizer = new PinpointLocalizer(hardwareMap, Constants2.PinpointConfig2);
+        Drivetrain drivetrain = new Mecanum(hardwareMap, Constants.drivetrainConfig);
+        Localizer localizer = new PinpointLocalizer(hardwareMap, Constants.localizerConfig);
         localizer.setPose(Pose.zero());
 
         telemetry.addLine("Left stick: move | Right stick X: turn");

@@ -212,7 +212,7 @@ public class apriltagtargeting extends LinearOpMode {
     // ---------------------------------------------------------------------
     // Drive motor names. Same candidate-list idea as the Limelight: the first
     // name that exists in the robot configuration wins, and the rest are
-    // ignored. Both the "leftFront" style and the "frontLeft" style are
+    // ignored. Both the "leftFront" style and the "leftFront" style are
     // listed so this file survives being moved between the team's robots.
     // ---------------------------------------------------------------------
     private static final String[] LEFT_FRONT_NAMES  = { "leftFront"};

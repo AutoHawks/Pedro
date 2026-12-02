@@ -21,9 +21,9 @@ public class ThreeWheelIMUTuner extends Procedure {
     private static String leftEncoderName = "lf";
     private static String rightEncoderName = "rr";
     private static String strafeEncoderName = "lr";
-    private static String frontLeftName = "lf";
-    private static String backLeftName = "lr";
-    private static String frontRightName = "rf";
+    private static String leftFrontName = "lf";
+    private static String leftRearName = "lr";
+    private static String rightFrontName = "rf";
     private static String backRightName = "rr";
     private static String imuName = "imu";
     private static RevHubOrientationOnRobot.LogoFacingDirection logoDirection =
@@ -42,9 +42,9 @@ public class ThreeWheelIMUTuner extends Procedure {
         Inputs.Field<String> leftEncoder = setup.s("Left Encoder Motor Name").withDefault("lf");
         Inputs.Field<String> rightEncoder = setup.s("Right Encoder Motor Name").withDefault("rr");
         Inputs.Field<String> strafeEncoder = setup.s("Strafe Encoder Motor Name").withDefault("lr");
-        Inputs.Field<String> frontLeft = setup.s("Front Left Drive Motor Name").withDefault("lf");
-        Inputs.Field<String> backLeft = setup.s("Back Left Drive Motor Name").withDefault("lr");
-        Inputs.Field<String> frontRight = setup.s("Front Right Drive Motor Name").withDefault("rf");
+        Inputs.Field<String> leftFront = setup.s("Front Left Drive Motor Name").withDefault("lf");
+        Inputs.Field<String> leftRear = setup.s("Back Left Drive Motor Name").withDefault("lr");
+        Inputs.Field<String> rightFront = setup.s("Front Right Drive Motor Name").withDefault("rf");
         Inputs.Field<String> backRight = setup.s("Back Right Drive Motor Name").withDefault("rr");
         Inputs.Field<String> imu = setup.s("IMU HardwareMap Name").withDefault("imu");
         Inputs.Field<RevHubOrientationOnRobot.LogoFacingDirection> logo =
@@ -57,9 +57,9 @@ public class ThreeWheelIMUTuner extends Procedure {
         leftEncoderName = leftEncoder.get();
         rightEncoderName = rightEncoder.get();
         strafeEncoderName = strafeEncoder.get();
-        frontLeftName = frontLeft.get();
-        backLeftName = backLeft.get();
-        frontRightName = frontRight.get();
+        leftFrontName = leftFront.get();
+        leftRearName = leftRear.get();
+        rightFrontName = rightFront.get();
         backRightName = backRight.get();
         imuName = imu.get();
         logoDirection = logo.get();
@@ -199,7 +199,7 @@ public class ThreeWheelIMUTuner extends Procedure {
         for (LynxModule hub : map.getAll(LynxModule.class)) {
             hub.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
         }
-        for (String name : new String[]{frontLeftName, backLeftName, frontRightName, backRightName}) {
+        for (String name : new String[]{leftFrontName, leftRearName, rightFrontName, backRightName}) {
             DcMotorEx motor = map.tryGet(DcMotorEx.class, name);
             if (motor == null) {
                 continue;
