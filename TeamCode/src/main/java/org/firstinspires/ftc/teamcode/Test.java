@@ -19,7 +19,7 @@ import static com.pedropathing.api.Paths.line;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 
-@Autonomous(name = "BioBuzz State Machine", group = "BioBuzz")
+@Autonomous(name = "Test", group = "BioBuzz")
 
 public class Test extends LinearOpMode {
 
@@ -55,10 +55,10 @@ public class Test extends LinearOpMode {
     DcMotorEx shooterIntake;
 
     // Mecanum motors for Limelight alignment
-    DcMotor frontLeft;
-    DcMotor frontRight;
-    DcMotor backLeft;
-    DcMotor backRight;
+    DcMotor leftFront;
+    DcMotor rightFront;
+    DcMotor leftRear;
+    DcMotor rightRear;
 
     // ===============================
     // POSES
@@ -69,12 +69,15 @@ public class Test extends LinearOpMode {
     PoseFactory poseFactory = PoseFactory.degrees();
 
     // Waypoints for the autonomous route.
-    private final Pose start = poseFactory.of(58.1238, 9.1238, 90);
-    private final Pose point1 = poseFactory.of(58.031, 22.8079, -90);
-    private final Pose point2Start = poseFactory.of(58.031, 22.8079, 0);
-    private final Pose point2 = poseFactory.of(13.7639, 22.7427, 0);
-    private final Pose point3 = poseFactory.of(13.8123, 11.4452, -90);
-    private final Pose point4 = poseFactory.of(13.7261, 95.4885, 0);
+    private final Pose start = poseFactory.of(81.9822, 129.3124, 90);
+    private final Pose point1 = poseFactory.of(81.8629, 118.6034, 90);
+    private final Pose point2 = poseFactory.of(119.9105, 123.9293, 90);
+    private final Pose point3 = poseFactory.of(130.3063, 131.5196, 90);
+    private final Pose point4 = poseFactory.of(124.4453, 114.4558, 90);
+    private final Pose point5 = poseFactory.of(81.444, 126.7504, -90);
+    private final Pose point6 = poseFactory.of(82.1703, 26.1706, -90);
+    private final Pose point7Start = poseFactory.of(82.1703, 26.1706, -90);
+    private final Pose point7 = poseFactory.of(129.9261, 25.8563, 180);
 
 
     // Paths generated from the waypoints during initialization.
@@ -126,20 +129,20 @@ public class Test extends LinearOpMode {
         );
 
         // Drivetrain
-        frontLeft = hardwareMap.get(
-                DcMotor.class, "frontLeft"
+        leftFront = hardwareMap.get(
+                DcMotor.class, "leftFront"
         );
 
-        frontRight = hardwareMap.get(
-                DcMotor.class, "frontRight"
+        rightFront = hardwareMap.get(
+                DcMotor.class, "rightFront"
         );
 
-        backLeft = hardwareMap.get(
-                DcMotor.class, "backLeft"
+        leftRear = hardwareMap.get(
+                DcMotor.class, "leftRear"
         );
 
-        backRight = hardwareMap.get(
-                DcMotor.class, "backRight"
+        rightRear = hardwareMap.get(
+                DcMotor.class, "rightRear"
         );
 
         // Limelight 3A
@@ -153,8 +156,8 @@ public class Test extends LinearOpMode {
         limelight.start();
 
         // Set motor directions as needed for your robot
-        frontLeft.setDirection(DcMotor.Direction.REVERSE);
-        backLeft.setDirection(DcMotor.Direction.REVERSE);
+        leftFront.setDirection(DcMotor.Direction.REVERSE);
+        leftRear.setDirection(DcMotor.Direction.REVERSE);
 
         // Configure the shooter for velocity-controlled operation.
         shooter.setDirection(DcMotor.Direction.FORWARD);
@@ -296,7 +299,7 @@ public class Test extends LinearOpMode {
             case INTAKE:
 
                 // Run the intake during the intake phase.
-                shooterIntake.setPower(1.0);
+                shooterIntake.setPower(0.5);
 
                 if (stateTime() >= INTAKE_TIME) {
 
@@ -407,19 +410,19 @@ public class Test extends LinearOpMode {
                 )
         );
 
-        frontLeft.setPower(fl / max);
-        frontRight.setPower(fr / max);
-        backLeft.setPower(bl / max);
-        backRight.setPower(br / max);
+        leftFront.setPower(fl / max);
+        rightFront.setPower(fr / max);
+        leftRear.setPower(bl / max);
+        rightRear.setPower(br / max);
     }
 
     void stopDrive() {
 
         // Stop every drivetrain motor before changing activities.
-        frontLeft.setPower(0);
-        frontRight.setPower(0);
-        backLeft.setPower(0);
-        backRight.setPower(0);
+        leftFront.setPower(0);
+        rightFront.setPower(0);
+        leftRear.setPower(0);
+        rightRear.setPower(0);
     }
 
     void stopRobot() {

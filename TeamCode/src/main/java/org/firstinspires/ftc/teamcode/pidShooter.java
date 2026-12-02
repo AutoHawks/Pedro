@@ -31,9 +31,9 @@ public class pidShooter extends LinearOpMode {
         float axial;
         float lateral;
         float yaw;
-        float frontLeftPower;
-        float frontRightPower;
-        float backLeftPower;
+        float leftFrontPower;
+        float rightFrontPower;
+        float leftRearPower;
         float backRightPower;
         double max;
 
@@ -102,33 +102,33 @@ public class pidShooter extends LinearOpMode {
                 axial = -gamepad1.left_stick_y;
                 lateral = -gamepad1.left_stick_x;
                 yaw = gamepad1.right_stick_x;
-                frontLeftPower = axial + lateral + yaw;
-                frontRightPower = (axial - lateral) - yaw;
-                backLeftPower = (axial - lateral) + yaw;
+                leftFrontPower = axial + lateral + yaw;
+                rightFrontPower = (axial - lateral) - yaw;
+                leftRearPower = (axial - lateral) + yaw;
                 backRightPower = (axial + lateral) - yaw;
                 max = JavaUtil.maxOfList(JavaUtil.createListWith(
-                        Math.abs(frontLeftPower),
-                        Math.abs(frontRightPower),
-                        Math.abs(backLeftPower),
+                        Math.abs(leftFrontPower),
+                        Math.abs(rightFrontPower),
+                        Math.abs(leftRearPower),
                         Math.abs(backRightPower)
                 ));
                 if (max > 1) {
-                    frontLeftPower = (float) (frontLeftPower / max);
-                    frontRightPower = (float) (frontRightPower / max);
-                    backLeftPower = (float) (backLeftPower / max);
+                    leftFrontPower = (float) (leftFrontPower / max);
+                    rightFrontPower = (float) (rightFrontPower / max);
+                    leftRearPower = (float) (leftRearPower / max);
                     backRightPower = (float) (backRightPower / max);
                 }
 
-                leftRear.setPower(frontLeftPower);
-                rightRear.setPower(frontRightPower);
-                leftFront.setPower(backLeftPower);
+                leftRear.setPower(leftFrontPower);
+                rightRear.setPower(rightFrontPower);
+                leftFront.setPower(leftRearPower);
                 rightFront.setPower(backRightPower);
                 telemetry.addData("Status", "Run Time: " + runtime);
                 telemetry.addData("Front left/Right",
-                        JavaUtil.formatNumber(frontLeftPower, 4, 2) + ", "
-                                + JavaUtil.formatNumber(frontRightPower, 4, 2));
+                        JavaUtil.formatNumber(leftFrontPower, 4, 2) + ", "
+                                + JavaUtil.formatNumber(rightFrontPower, 4, 2));
                 telemetry.addData("Back left/Right",
-                        JavaUtil.formatNumber(backLeftPower, 4, 2) + ", "
+                        JavaUtil.formatNumber(leftRearPower, 4, 2) + ", "
                                 + JavaUtil.formatNumber(backRightPower, 4, 2));
                 telemetry.update();
             }

@@ -122,33 +122,33 @@ public class TeamCodeSM extends LinearOpMode {
                 double lateral = gamepad1.left_stick_x;
                 double yaw = gamepad1.right_stick_x;
 
-                double frontLeftPower = axial + lateral + yaw;
-                double frontRightPower = axial - lateral - yaw;
-                double backLeftPower = axial - lateral + yaw;
+                double leftFrontPower = axial + lateral + yaw;
+                double rightFrontPower = axial - lateral - yaw;
+                double leftRearPower = axial - lateral + yaw;
                 double backRightPower = axial + lateral - yaw;
 
                 double max = Math.max(
                         1.0,
                         Math.max(
                                 Math.max(
-                                        Math.abs(frontLeftPower),
-                                        Math.abs(frontRightPower)
+                                        Math.abs(leftFrontPower),
+                                        Math.abs(rightFrontPower)
                                 ),
                                 Math.max(
-                                        Math.abs(backLeftPower),
+                                        Math.abs(leftRearPower),
                                         Math.abs(backRightPower)
                                 )
                         )
                 );
 
-                frontLeftPower /= max;
-                frontRightPower /= max;
-                backLeftPower /= max;
+                leftFrontPower /= max;
+                rightFrontPower /= max;
+                leftRearPower /= max;
                 backRightPower /= max;
 
-                leftFront.setPower(frontLeftPower);
-                rightFront.setPower(frontRightPower);
-                leftRear.setPower(backLeftPower);
+                leftFront.setPower(leftFrontPower);
+                rightFront.setPower(rightFrontPower);
+                leftRear.setPower(leftRearPower);
                 rightRear.setPower(backRightPower);
 
                 // --------------------------------
@@ -219,14 +219,14 @@ public class TeamCodeSM extends LinearOpMode {
                 telemetry.addData(
                         "Front Left / Right",
                         "%.2f / %.2f",
-                        frontLeftPower,
-                        frontRightPower
+                        leftFrontPower,
+                        rightFrontPower
                 );
 
                 telemetry.addData(
                         "Back Left / Right",
                         "%.2f / %.2f",
-                        backLeftPower,
+                        leftRearPower,
                         backRightPower
                 );
 
