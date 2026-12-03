@@ -1,6 +1,3 @@
-apply plugin: 'com.android.application'
-// there should be 2 or 3 more lines that start with 'apply plugin:' here
-apply plugin: 'dev.frozenmilk.sinister.sloth.load'
 buildscript {
     repositories {
         mavenCentral()
@@ -13,6 +10,17 @@ buildscript {
         classpath "dev.frozenmilk:Load:0.3.2"
     }
 }
+
+apply plugin: 'com.android.application'
+
+// Keep any other existing FTC plugin declarations here
+
+apply plugin: 'dev.frozenmilk.sinister.sloth.load'
+
+apply plugin: 'com.android.application'
+// there should be 2 or 3 more lines that start with 'apply plugin:' here
+apply plugin: 'dev.frozenmilk.sinister.sloth.load'
+
 
 //
 // build.gradle in TeamCode
