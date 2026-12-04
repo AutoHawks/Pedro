@@ -59,7 +59,7 @@ public class highSideRightBlue2 extends LinearOpMode {
     private static final int LIMELIGHT_POLL_RATE_HZ = 50;
 
     // Shoot only when the nearest visible AprilTag is at or closer than this distance.
-    private static final double SHOOTING_RANGE_INCHES = 24;
+    private static final double SHOOTING_RANGE_INCHES = 48;
     // Shooter wheel target speed, in the motor's velocity units.
     private static final double SHOOTER_TARGET_VELOCITY = 1125;
     // Start the shooter intake one second after the shooter wheel starts.
@@ -96,11 +96,9 @@ public class highSideRightBlue2 extends LinearOpMode {
         DRIVE_TO_POINT4,
         // Let the intake clear for two seconds, then turn it off.
         WAIT_INTAKE_OFF,
-        // Search and aim at point4; if no in-range tag, continue to point5.
-        CHECK_TAG_AT_POINT4,
         // Use AprilTag horizontal error to turn toward the selected tag.
         AIM_AT_GOAL,
-        // Drive to point5 if point4 has no in-range AprilTag.
+        // Drive from point4 through the intermediate waypoint.
         DRIVE_TO_POINT5,
         // Continue from the intermediate waypoint to the second tag-search point.
         DRIVE_TO_POINT6,
@@ -120,17 +118,17 @@ public class highSideRightBlue2 extends LinearOpMode {
     // Robot starts facing opposite the first path's travel direction and backs toward point2.
     private final Pose start = poseFactory.of(83.8655, 130.6012, 90);
     // First point after shooting the preload.
-    private final Pose point2 = poseFactory.of(83.8655, 106.1375, -90);
+    private final Pose point2 = poseFactory.of(83.8655, 106.1375, 90);
     // Intake is switched on at point2 and stays on through point3 and point4.
-    private final Pose point3 = poseFactory.of(130.2495, 106.6505, -179.3664);
-    // The robot waits here for two seconds, then turns the intake off and searches for tags.
-    private final Pose point4 = poseFactory.of(129.3469, 133.3817, 91.934);
+    private final Pose point3 = poseFactory.of(130.2495, 106.6505, 179.3664);
+    // The robot waits here for two seconds, then turns the intake off and continues to point5.
+    private final Pose point4 = poseFactory.of(129.3469, 133.3817, -91.934);
     // Intermediate waypoint on the route from point4 to the second tag-search point.
-    private final Pose point5 = poseFactory.of(84.2606, 131.1753, 2.8016);
-    // Second tag-search point if no in-range tag is found at point4.
-    private final Pose point6 = poseFactory.of(84.0349, 11.0271, 89.8924);
+    private final Pose point5 = poseFactory.of(84.2606, 131.1753, -2.8016);
+    // The AprilTag search point reached after point5.
+    private final Pose point6 = poseFactory.of(84.0349, 11.0271, -89.8924);
     // Final park location if no in-range tag is found at point6.
-    private final Pose park = poseFactory.of(128.2866, 46.3251, -141.4219);
+    private final Pose park = poseFactory.of(128.2866, 46.3251, 141.4219);
 
     // Pedro Pathing follower wrapper: owns robot movement and odometry.
     private PedroDriveSubsystem drive;
@@ -155,10 +153,10 @@ public class highSideRightBlue2 extends LinearOpMode {
     private boolean shooterIntakeRunning;
     // True when the latest fresh Limelight result contains one or more AprilTags.
     private boolean aprilTagVisible;
-    // State to continue to if the current AprilTag search cannot produce a shot.
-    private AutoStep noTagNextStep = AutoStep.DRIVE_TO_POINT5;
+    // State to continue to if the AprilTag search cannot produce a shot.
+    private AutoStep noTagNextStep = AutoStep.DRIVE_TO_PARK;
     // Actual waypoint where the current AprilTag shot is taken, for the subsequent park path.
-    private Pose tagSearchPose = point4;
+    private Pose tagSearchPose = point6;
     // Latest horizontal angle to the nearest visible AprilTag; NaN means no tag is visible.
     private double lastTargetX = Double.NaN;
     // Nearest visible AprilTag range in inches; NaN means range could not be measured.
@@ -289,18 +287,14 @@ public class highSideRightBlue2 extends LinearOpMode {
             case DRIVE_TO_POINT4:
                 followPath(pathToPoint4(), AutoStep.WAIT_INTAKE_OFF);
                 break;
-            // Keep the intake on for two seconds at point4, then stop and check for tags.
+            // Keep the intake on for two seconds at point4, then stop and continue to point5.
             case WAIT_INTAKE_OFF:
                 if (stepTimer.milliseconds() >= INTAKE_CLEAR_TIME_MS) {
                     intake.stop();
-                    advanceTo(AutoStep.CHECK_TAG_AT_POINT4);
+                    advanceTo(AutoStep.DRIVE_TO_POINT5);
                 }
                 break;
-            // Shoot here if a tag is in range; otherwise travel to point5.
-            case CHECK_TAG_AT_POINT4:
-                beginTagSearch(AutoStep.DRIVE_TO_POINT5);
-                break;
-            // Point4 had no in-range target; drive through the intermediate point5.
+            // Drive through the intermediate point5.
             case DRIVE_TO_POINT5:
                 followPath(pathToPoint5(), AutoStep.DRIVE_TO_POINT6);
                 break;
@@ -373,7 +367,7 @@ public class highSideRightBlue2 extends LinearOpMode {
 
     // Checks whether the nearest fresh AprilTag is in range before spending time aiming.
     private void beginTagSearch(AutoStep nextStepIfNoTag) {
-        tagSearchPose = step == AutoStep.CHECK_TAG_AT_POINT4 ? point4 : point6;
+        tagSearchPose = point6;
         if (!isTagInShootingRange()) {
             advanceTo(nextStepIfNoTag);
             return;
