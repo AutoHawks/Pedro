@@ -5,6 +5,7 @@ import com.pedropathing.follower.Follower;
 import com.pedropathing.math.Pose;
 import com.pedropathing.revhub.drivetrains.Mecanum;
 import com.pedropathing.revhub.localizers.PinpointLocalizer;
+import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants;
@@ -12,13 +13,22 @@ import org.firstinspires.ftc.teamcode.pedro.Constants2;
 
 public final class PedroDriveSubsystem {
     private final Follower follower;
+    private final DcMotor frontLeft;
+    private final DcMotor frontRight;
+    private final DcMotor backLeft;
+    private final DcMotor backRight;
 
-    private PedroDriveSubsystem(Follower follower) {
+    private PedroDriveSubsystem(HardwareMap hardwareMap, Follower follower) {
         this.follower = follower;
+        frontLeft = hardwareMap.get(DcMotor.class, "leftFront");
+        frontRight = hardwareMap.get(DcMotor.class, "rightFront");
+        backLeft = hardwareMap.get(DcMotor.class, "leftRear");
+        backRight = hardwareMap.get(DcMotor.class, "rightRear");
+        stopMotors();
     }
 
     public static PedroDriveSubsystem primary(HardwareMap hardwareMap) {
-        return new PedroDriveSubsystem(Constants.create(hardwareMap));
+        return new PedroDriveSubsystem(hardwareMap, Constants.create(hardwareMap));
     }
 
     public static PedroDriveSubsystem secondary(HardwareMap hardwareMap) {
@@ -27,7 +37,7 @@ public final class PedroDriveSubsystem {
                 new Mecanum(hardwareMap, Constants2.mecanumConfig2),
                 new Foresight(Constants2.ForesightConfig2)
         );
-        return new PedroDriveSubsystem(follower);
+        return new PedroDriveSubsystem(hardwareMap, follower);
     }
 
     public Follower follower() {
@@ -44,6 +54,13 @@ public final class PedroDriveSubsystem {
 
     public void update() {
         follower.update();
+    }
+
+    public void stopMotors() {
+        frontLeft.setPower(0);
+        frontRight.setPower(0);
+        backLeft.setPower(0);
+        backRight.setPower(0);
     }
 
     public boolean isBusy() {

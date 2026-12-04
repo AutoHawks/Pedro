@@ -4,13 +4,11 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 
 public final class AutoShooterSubsystem {
     private final ShooterSubsystem shooter;
-    private final FeederSubsystem feeder;
-    private final TransferSubsystem transfer;
+    private final ShooterIntakeSubsystem shooterIntake;
 
     public AutoShooterSubsystem(HardwareMap hardwareMap) {
         shooter = new ShooterSubsystem(hardwareMap);
-        feeder = new FeederSubsystem(hardwareMap);
-        transfer = new TransferSubsystem(hardwareMap);
+        shooterIntake = new ShooterIntakeSubsystem(hardwareMap);
         shooter.configureVelocityControl();
         stop();
     }
@@ -23,14 +21,12 @@ public final class AutoShooterSubsystem {
         return shooter.velocity();
     }
 
-    public void startFeeding(double transferPower) {
-        feeder.setPower(-1, 1);
-        transfer.setPower(transferPower);
+    public void runShooterIntake() {
+        shooterIntake.run();
     }
 
     public void stop() {
         shooter.stop();
-        feeder.stop();
-        transfer.stop();
+        shooterIntake.stop();
     }
 }

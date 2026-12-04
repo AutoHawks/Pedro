@@ -5,9 +5,9 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.robotcore.external.JavaUtil;
 import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
-import org.firstinspires.ftc.teamcode.subsystems.FeederSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterIntakeSubsystem;
 
 /**
  * Driver-controlled robot OpMode for a four-wheel drivetrain and a two-stage launcher system.
@@ -21,7 +21,7 @@ public class TeamCode extends LinearOpMode {
     private DriveSubsystem drive;
     private ShooterSubsystem shooter;
     private IntakeSubsystem intake;
-    private FeederSubsystem feeder;
+    private ShooterIntakeSubsystem shooterIntake;
 
     // Timer used to measure how long the launcher has been active while firing.
     ElapsedTime launchTime;
@@ -39,9 +39,9 @@ public class TeamCode extends LinearOpMode {
     String LAUNCHING;
     int TIME_BETWEEN_SHOTS;
 
-    // Timers used to pace the shot cycle and to keep the feeder servo open for the correct duration.
+    // Timers used to pace the shot cycle and shooter intake.
     ElapsedTime shotTimer;
-    ElapsedTime FeederTimer;
+    ElapsedTime shooterIntakeTimer;
 
     // High-level action requested by the driver during teleop or the autonomous mini-sequence.
     String autoStateMachine;
@@ -83,7 +83,7 @@ public class TeamCode extends LinearOpMode {
         drive = new DriveSubsystem(hardwareMap);
         shooter = new ShooterSubsystem(hardwareMap);
         intake = new IntakeSubsystem(hardwareMap);
-        feeder = new FeederSubsystem(hardwareMap);
+        shooterIntake = new ShooterIntakeSubsystem(hardwareMap);
 
         // These helper methods establish the match states and tuneable constants used by the launcher logic.
         createAutoStateMachine();
@@ -137,10 +137,10 @@ public class TeamCode extends LinearOpMode {
                     intake.stop();
                 } else if (gamepad1.x) {
                     shooter.setVelocity(1300);
-                    feeder.setPower(-1, 1);
+                    shooterIntake.run();
                 } else if (gamepad1.a) {
                     shooter.setVelocity(0);
-                    feeder.stop();
+                    shooterIntake.stop();
                 }
 
                 telemetry.addData("Launch State", launchState);
@@ -205,7 +205,7 @@ public class TeamCode extends LinearOpMode {
         DRIVE_TOLERANCE = 0.5;
         holdSeconds = 1;
         shotTimer = new ElapsedTime();
-        FeederTimer = new ElapsedTime();
+        shooterIntakeTimer = new ElapsedTime();
         driveTimer = new ElapsedTime();
     }
 
@@ -245,7 +245,7 @@ public class TeamCode extends LinearOpMode {
      * Runs the shooter state machine.
      *
      * <p>When the launcher is idle, the method waits for a shot request. Once it receives one, the shooter
-     * spins up, pauses the feeder, and then opens the servo for a short time to release a ball before resetting.
+     * spins up, then runs the shooter intake motor briefly to feed a game piece before resetting.
      * The function returns true only when a full shot cycle has completed.</p>
      */
     private boolean launch(boolean shotRequested) {
@@ -260,12 +260,12 @@ public class TeamCode extends LinearOpMode {
                 launchState = LAUNCH;
             }
         } else if (launchState.equals(LAUNCH)) {
-            feeder.setPower(1, 1);
-            FeederTimer.reset();
+            shooterIntake.run();
+            shooterIntakeTimer.reset();
             launchState = LAUNCHING;
         } else if (launchState.equals(LAUNCHING)) {
-            if (FeederTimer.seconds() > 0.2) {
-                feeder.stop();
+            if (shooterIntakeTimer.seconds() > 0.2) {
+                shooterIntake.stop();
                 if (shotTimer.seconds() > TIME_BETWEEN_SHOTS) {
                     launchState = IDLE;
                     if (true) {

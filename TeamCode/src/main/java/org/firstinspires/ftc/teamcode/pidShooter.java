@@ -10,7 +10,7 @@ import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.PinpointOdometrySubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
-import org.firstinspires.ftc.teamcode.subsystems.TransferSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterIntakeSubsystem;
 import com.pedropathing.math.Pose;
 
 @TeleOp(name = "pidShooter")
@@ -25,7 +25,7 @@ public class pidShooter extends LinearOpMode {
         odometry.setPose(Pose.zero());
         ShooterSubsystem shooter = new ShooterSubsystem(hardwareMap);
         IntakeSubsystem intake = new IntakeSubsystem(hardwareMap);
-        TransferSubsystem transfer = new TransferSubsystem(hardwareMap);
+        ShooterIntakeSubsystem transfer = new ShooterIntakeSubsystem(hardwareMap);
         shooter.configureVelocityControl();
 
         ElapsedTime runtime = new ElapsedTime();
@@ -52,7 +52,11 @@ public class pidShooter extends LinearOpMode {
 
                 if (gamepad1.leftBumperWasPressed()) {
                     transferOn = !transferOn;
-                    transfer.setPower(transferOn ? 0.5 : 0);
+                    if (transferOn) {
+                        transfer.run();
+                    } else {
+                        transfer.stop();
+                    }
                 }
 
                 DriveSubsystem.WheelPowers powers = drive.drive(
