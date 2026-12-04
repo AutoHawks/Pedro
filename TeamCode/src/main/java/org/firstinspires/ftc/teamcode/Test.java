@@ -16,7 +16,7 @@ import static com.pedropathing.api.Paths.line;
 import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.PedroDriveSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
-import org.firstinspires.ftc.teamcode.subsystems.TransferSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterIntakeSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.LimelightSubsystem;
 
 @Autonomous(name = "Test", group = "BioBuzz")
@@ -52,7 +52,7 @@ public class Test extends LinearOpMode {
 
     // Shooter and intake motors.
     ShooterSubsystem shooter;
-    TransferSubsystem transfer;
+    ShooterIntakeSubsystem transfer;
 
     // ===============================
     // POSES
@@ -116,7 +116,7 @@ public class Test extends LinearOpMode {
 
         // Mechanisms
         shooter = new ShooterSubsystem(hardwareMap);
-        transfer = new TransferSubsystem(hardwareMap);
+        transfer = new ShooterIntakeSubsystem(hardwareMap);
 
         // Limelight 3A
         limelight = new LimelightSubsystem(
@@ -269,7 +269,7 @@ public class Test extends LinearOpMode {
             case INTAKE:
 
                 // Run the intake during the intake phase.
-                transfer.setPower(0.5);
+                transfer.run();
 
                 if (stateTime() >= INTAKE_TIME) {
 

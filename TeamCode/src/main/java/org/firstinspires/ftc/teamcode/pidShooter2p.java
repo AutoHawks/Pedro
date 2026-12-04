@@ -10,7 +10,7 @@ import org.firstinspires.ftc.teamcode.subsystems.BlockerSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
-import org.firstinspires.ftc.teamcode.subsystems.TransferSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterIntakeSubsystem;
 
 @TeleOp(name = "pidShooter2p")
 public class pidShooter2p extends LinearOpMode {
@@ -19,7 +19,7 @@ public class pidShooter2p extends LinearOpMode {
         DriveSubsystem drive = new DriveSubsystem(hardwareMap);
         ShooterSubsystem shooter = new ShooterSubsystem(hardwareMap);
         IntakeSubsystem intake = new IntakeSubsystem(hardwareMap);
-        TransferSubsystem transfer = new TransferSubsystem(hardwareMap);
+        ShooterIntakeSubsystem transfer = new ShooterIntakeSubsystem(hardwareMap);
         BlockerSubsystem blocker = new BlockerSubsystem(hardwareMap);
         shooter.configureVelocityControl(DcMotor.ZeroPowerBehavior.FLOAT);
         ElapsedTime runtime = new ElapsedTime();
@@ -53,7 +53,7 @@ public class pidShooter2p extends LinearOpMode {
                 }
 
                 if (gamepad2.right_bumper) {
-                    transfer.setPower(0.5);
+                    transfer.run();
                 } else if (gamepad2.rightTriggerWasPressed()) {
                     transfer.stop();
                 }

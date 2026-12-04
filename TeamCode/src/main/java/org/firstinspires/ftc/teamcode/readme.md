@@ -10,14 +10,21 @@ hardware mapping and mechanism control live in `org.firstinspires.ftc.teamcode.s
 - `DriveSubsystem` owns manual mecanum motor mapping, setup, mixing, and stopping.
 - `PedroDriveSubsystem` owns Pedro Pathing follower setup and localization updates.
 - `PedroOdometryDriveSubsystem` supports manual drive and odometry tests.
-- `ShooterSubsystem`, `FeederSubsystem`, `IntakeSubsystem`, and `TransferSubsystem`
-  own their respective motors and servos. `AutoShooterSubsystem` composes shooter,
-  feeder, and transfer control for autonomous preload firing.
+- `ShooterSubsystem`, `ShooterIntakeSubsystem`, and `IntakeSubsystem` own their
+  respective motors. `ShooterIntakeSubsystem` maps the `shooterIntake` motor and
+  runs it at 0.5 power; `AutoShooterSubsystem` composes the shooter and shooter intake.
 - `LimelightSubsystem` owns camera discovery, startup, polling, pipeline control,
   and shutdown. Target selection and aiming remain in the targeting opmode.
 
 Robot-specific tuning values remain in `pedro.Constants` and `pedro.Constants2`;
 Pedro Pathing tuner procedures remain under `pedro.procedures`.
+
+`autoTemplate` is an enum-driven autonomous starting point. Add the field's AprilTag IDs
+to `GOAL_UP_TAG_IDS` and `GOAL_DOWN_TAG_IDS`, then copy/edit Pedro Pathing paths and poses.
+It publishes its final Pedro pose through `AutoPoseHandoff`; a teleop can read it with
+`Pose autoPose = AutoPoseHandoff.consume();` and use the pose to initialize its localization.
+The handoff is in-memory and is intended for an autonomous-to-teleop transition in the same
+Robot Controller process.
 
 This module, TeamCode, contains the code for your team's robot controller app.
 Robot opmodes and reusable subsystems are organized separately so each opmode can

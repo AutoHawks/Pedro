@@ -22,7 +22,7 @@ public class lowSideLeftBlue extends LinearOpMode {
     private PedroDriveSubsystem drive;
     private AutoShooterSubsystem shooter;
     private final ElapsedTime shootingDelayTimer = new ElapsedTime();
-    private boolean feederRunning;
+    private boolean shooterIntakeRunning;
 
     // Same shooting settings and variable names as the other routines.
     // Delay at the start of auto (milliseconds). 5000 = 5 seconds.
@@ -30,8 +30,8 @@ public class lowSideLeftBlue extends LinearOpMode {
     private static final long SHOOTING_DELAY_MS = 10000;
     private static final double LAUNCHER_TARGET_VELOCITY = 1125;
     private static final double LAUNCHER_MIN_VELOCITY = 1075;
-    // Intake feeds balls into the shooter. Flip to -1 if it spins the wrong way.
-    private static final double INTAKE_FEED_POWER = 0.5;
+    // Shooter intake runs at fixed 0.5 power.
+
 
     private final PoseFactory poseFactory = PoseFactory.degrees();
 
@@ -96,23 +96,23 @@ public class lowSideLeftBlue extends LinearOpMode {
         stopShooter();
     }
 
-    // Spins up the shooter, then once it is at speed runs the feeder servos and shooterIntake
+    // Spins up the shooter, then once it is at speed runs the shooter intake motor
     // continuously until the shooting delay is over. The delay is counted from the start of
     // spin-up.
     private void shootPreload() {
         try {
             shootingDelayTimer.reset();
-            feederRunning = false;
+            shooterIntakeRunning = false;
 
             while (opModeIsActive() && shootingDelayTimer.milliseconds() < SHOOTING_DELAY_MS) {
                 shooter.setVelocity(LAUNCHER_TARGET_VELOCITY);
 
-                if (!feederRunning && shooter.velocity() >= LAUNCHER_MIN_VELOCITY) {
-                    shooter.startFeeding(INTAKE_FEED_POWER);
-                    feederRunning = true;
+                if (!shooterIntakeRunning && shooter.velocity() >= LAUNCHER_MIN_VELOCITY) {
+                    shooter.runShooterIntake();
+                    shooterIntakeRunning = true;
                 }
 
-                telemetry.addData("Shooting", feederRunning ? "Feeding" : "Spinning up");
+                telemetry.addData("Shooting", shooterIntakeRunning ? "Feeding" : "Spinning up");
                 telemetry.addData("Shooter velocity", shooter.velocity());
                 telemetry.update();
                 idle();
@@ -124,7 +124,7 @@ public class lowSideLeftBlue extends LinearOpMode {
 
     private void stopShooter() {
         shooter.stop();
-        feederRunning = false;
+        shooterIntakeRunning = false;
     }
 
     public Path path1() {

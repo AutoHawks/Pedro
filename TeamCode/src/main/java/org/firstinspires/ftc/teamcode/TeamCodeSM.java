@@ -5,9 +5,9 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
-import org.firstinspires.ftc.teamcode.subsystems.FeederSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.ShooterIntakeSubsystem;
 
 @TeleOp(name = "TeamCodeSM (Fixed)")
 public class TeamCodeSM extends LinearOpMode {
@@ -15,17 +15,17 @@ public class TeamCodeSM extends LinearOpMode {
     private DriveSubsystem drive;
     private ShooterSubsystem shooter;
     private IntakeSubsystem intake;
-    private FeederSubsystem feeder;
+    private ShooterIntakeSubsystem shooterIntake;
 
     private ElapsedTime launchTime;
     private ElapsedTime shotTimer;
-    private ElapsedTime feederTimer;
+    private ElapsedTime shooterIntakeTimer;
 
     private static final double LAUNCHER_TARGET_VELOCITY = 1125;
     private static final double LAUNCHER_MIN_VELOCITY = 1075;
 
     private static final double TIME_BETWEEN_SHOTS = 2.0;
-    private static final double FEEDER_TIME = 2;
+    private static final double SHOOTER_INTAKE_TIME = 2;
     private static final double SPINUP_TIMEOUT = 5.0;
 
     private static final int SHOTS_TO_FIRE = 4;
@@ -50,13 +50,13 @@ public class TeamCodeSM extends LinearOpMode {
         drive = new DriveSubsystem(hardwareMap);
         shooter = new ShooterSubsystem(hardwareMap);
         intake = new IntakeSubsystem(hardwareMap);
-        feeder = new FeederSubsystem(hardwareMap);
+        shooterIntake = new ShooterIntakeSubsystem(hardwareMap);
 
         // Initialize timers
 
         launchTime = new ElapsedTime();
         shotTimer = new ElapsedTime();
-        feederTimer = new ElapsedTime();
+        shooterIntakeTimer = new ElapsedTime();
 
         // Drivetrain directions
 
@@ -192,7 +192,7 @@ public class TeamCodeSM extends LinearOpMode {
 
             case IDLE:
 
-                stopShooterServos();
+                shooterIntake.stop();
 
                 break;
 
@@ -220,9 +220,9 @@ public class TeamCodeSM extends LinearOpMode {
 
             case LAUNCH:
 
-                feeder.setPower(-1, 1);
+                shooterIntake.run();
 
-                feederTimer.reset();
+                shooterIntakeTimer.reset();
 
                 launchState = LaunchState.LAUNCHING;
 
@@ -230,9 +230,9 @@ public class TeamCodeSM extends LinearOpMode {
 
             case LAUNCHING:
 
-                if (feederTimer.seconds() >= FEEDER_TIME) {
+                if (shooterIntakeTimer.seconds() >= SHOOTER_INTAKE_TIME) {
 
-                    stopShooterServos();
+                    shooterIntake.stop();
 
                     shotsRemaining--;
 
@@ -280,16 +280,11 @@ public class TeamCodeSM extends LinearOpMode {
     // SHOOTER FUNCTIONS
     // --------------------------------
 
-    private void stopShooterServos() {
-
-        feeder.stop();
-    }
-
     private void stopShooter() {
 
         shooter.stop();
 
-        stopShooterServos();
+        shooterIntake.stop();
     }
 
 }
