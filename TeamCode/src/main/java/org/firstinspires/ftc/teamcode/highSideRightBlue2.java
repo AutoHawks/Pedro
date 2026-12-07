@@ -46,7 +46,9 @@ import java.util.List;
 @Autonomous(name = "highSideRightBlue2", group = "Autonomous")
 public class highSideRightBlue2 extends LinearOpMode {
     // Hardware configuration names to search for when connecting to the Limelight.
-    private static final String[] LIMELIGHT_NAMES = {"limelight"};
+    private static final String[] LIMELIGHT_NAMES = {
+            "limelight", "Limelight", "limelight3a", "Limelight3A"
+    };
     // Name used if the subsystem makes a direct camera connection.
     private static final String LIMELIGHT_OBJECT_NAME = "limelight";
     // Direct-connect IP address for the camera; change this if your Limelight uses another IP.
@@ -81,7 +83,7 @@ public class highSideRightBlue2 extends LinearOpMode {
     // CHANGE THIS to -1.0 if aiming turns away from the AprilTag instead of toward it.
     private static final double AIM_TURN_SIGN = 1.0;
     // Ignore camera results older than this age, in milliseconds.
-    private static final double MAX_LIMELIGHT_STALENESS_MS = 250;
+    private static final double MAX_LIMELIGHT_STALENESS_MS = 500;
 
     // Each enum value is one autonomous action/state, executed by runStep().
     private enum AutoStep {
@@ -155,6 +157,8 @@ public class highSideRightBlue2 extends LinearOpMode {
     private boolean shooterIntakeRunning;
     // True when the latest fresh Limelight result contains one or more AprilTags.
     private boolean aprilTagVisible;
+    // Number of AprilTags reported in the most recently polled Limelight frame.
+    private int aprilTagCount;
     // State to continue to after a tag check, whether a shot is taken or skipped.
     private AutoStep nextRouteStep = AutoStep.DRIVE_TO_POINT5;
     // Latest horizontal angle to the nearest visible AprilTag; NaN means no tag is visible.
@@ -188,7 +192,7 @@ public class highSideRightBlue2 extends LinearOpMode {
                 // Camera poll rate, selected AprilTag pipeline, and direct connection disabled.
                 LIMELIGHT_POLL_RATE_HZ,
                 APRILTAG_PIPELINE,
-                false
+                true
         );
 
         // Configure the flywheel for encoder velocity control.
@@ -232,6 +236,9 @@ public class highSideRightBlue2 extends LinearOpMode {
 
                 // Get the newest camera result; null is possible if the camera is not ready.
                 LLResult result = limelight.pollLatestResult();
+                aprilTagCount = result == null || result.getFiducialResults() == null
+                        ? 0
+                        : result.getFiducialResults().size();
                 // Only trust current, valid results that contain at least one AprilTag.
                 if (isFreshAprilTagResult(result)) {
                     aprilTagVisible = true;
@@ -566,12 +573,15 @@ public class highSideRightBlue2 extends LinearOpMode {
         telemetry.addData("Field position", "X %.1f in, Y %.1f in", pose.x(), pose.y());
         telemetry.addData("Heading", "%.1f deg", Math.toDegrees(pose.heading()));
         telemetry.addData("AprilTag visible", aprilTagVisible);
+        telemetry.addData("AprilTag count", aprilTagCount);
         telemetry.addData("AprilTag X error", Double.isNaN(lastTargetX) ? "No tag" : "%.1f deg", lastTargetX);
         telemetry.addData("Nearest tag range", Double.isNaN(lastTargetRangeInches)
                 ? "Unknown" : "%.1f in (shoot within %.1f in)",
                 lastTargetRangeInches, SHOOTING_RANGE_INCHES);
         telemetry.addData("Shooter velocity", "%.0f", shooter.velocity());
         telemetry.addData("Limelight", limelight.isReady() ? "Ready" : limelight.error());
+        telemetry.addData("Limelight source / pipeline", "%s / %d",
+                limelight.source(), limelight.pipeline());
         telemetry.update();
     }
 
