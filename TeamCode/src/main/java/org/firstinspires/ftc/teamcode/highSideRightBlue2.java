@@ -70,8 +70,6 @@ public class highSideRightBlue2 extends LinearOpMode {
     private static final long GOAL_SHOT_TIME_MS = 2500;
     // Maximum time to aim; after this the state machine continues even without alignment.
     private static final long AIM_TIMEOUT_MS = 2000;
-    // Safety timeout for the in-place 180-degree turn at point5.
-    private static final long POINT5_ROTATION_TIMEOUT_MS = 4000;
     // If the tag is within this many degrees of image center, aim is considered complete.
     private static final double AIM_DEADBAND_DEGREES = 1.5;
     // Proportional conversion from horizontal tag error (degrees) to turn power.
@@ -88,30 +86,20 @@ public class highSideRightBlue2 extends LinearOpMode {
         PRELOAD_AIM,
         // Shoot the preloaded game piece before driving.
         PRELOAD_SHOT,
-        // Follow path1 to point1, then path2 to point2.
+        // Run the intake while traveling to point1.
         DRIVE_TO_POINT1,
+        // Stop the intake while traveling to point2.
         DRIVE_TO_POINT2,
-        // Turn on intake after reaching point2.
-        INTAKE,
-        // Follow path3 to point3, then stop intake and follow path4 to point4.
+        // Check for a tag at point2; continue to point3 if none is in range.
+        CHECK_TAG_AT_POINT2,
+        // Follow path3 to point3.
         DRIVE_TO_POINT3,
-        // Pause at point3 for one second while intake collects balls.
-        WAIT_AT_POINT3,
+        // Check for a tag at point3; continue to park if none is in range.
+        CHECK_TAG_AT_POINT3,
+        // Follow path4 to the park point.
         DRIVE_TO_POINT4,
-        // Turn 180 degrees at point4 before checking for an AprilTag.
-        ROTATE_AT_POINT4,
-        // Look for a tag at point4 and shoot if one is in range.
-        CHECK_TAG_AT_POINT4,
         // Use AprilTag horizontal error to turn toward the selected tag.
         AIM_AT_GOAL,
-        // Follow path5 to point5.
-        DRIVE_TO_POINT5,
-        // Turn 180 degrees at point5 before checking for an AprilTag.
-        ROTATE_AT_POINT5,
-        // Look for a tag at point5 and shoot if one is in range.
-        CHECK_TAG_AT_POINT5,
-        // Follow path6 to final point6/park.
-        DRIVE_TO_POINT6,
         // Shoot when a visible AprilTag is in range and centered.
         SHOOT_AT_GOAL,
         // Stop the state machine and wait for the OpMode to end.
@@ -122,15 +110,12 @@ public class highSideRightBlue2 extends LinearOpMode {
     private final PoseFactory poseFactory = PoseFactory.degrees();
 
     // Robot start pose from the Pedro Pathing route.
-    private final Pose start = poseFactory.of(83.8655, 130.6012, 90);
+    private final Pose start = poseFactory.of(78.9914, 131.3686, 90);
     // Supplied Pedro Pathing waypoints; headings are in degrees.
-    private final Pose point1 = poseFactory.of(84.42, 116.85, -90);
-    private final Pose point2 = poseFactory.of(127.48, 109.24, -179.3664);
-    private final Pose point3 = poseFactory.of(127.31, 128.21, 91.934);
-    // Arrive facing the goal (+X) before checking Limelight AprilTags.
-    private final Pose point4 = poseFactory.of(82, 128.22, 0);
-    private final Pose point5 = poseFactory.of(84.0349, 20, 89.8924);
-    private final Pose point6 = poseFactory.of(124.69, 46.47, -144.3853);
+    private final Pose point1 = poseFactory.of(119.93, 130.77, -6.1677);
+    private final Pose point2 = poseFactory.of(81.4221, 128.1832, -2.5775);
+    private final Pose point3 = poseFactory.of(81.6556, 16.0009, 90.1193);
+    private final Pose point4 = poseFactory.of(127.9992, 48.5351, -144.9303);
 
     // Pedro Pathing follower wrapper: owns robot movement and odometry.
     private PedroDriveSubsystem drive;
@@ -149,20 +134,16 @@ public class highSideRightBlue2 extends LinearOpMode {
     private AutoStep step = AutoStep.PRELOAD_AIM;
     // Prevents restarting a Pedro path every loop iteration.
     private boolean pathStarted;
-    // Ensures timed mechanism actions are started only once per state.
-    private boolean stepInitialized;
     // Tracks whether the shooter-intake / transfer motor is currently running.
     private boolean shooterIntakeRunning;
     // True when the latest fresh Limelight result contains one or more AprilTags.
     private boolean aprilTagVisible;
     // State to continue to after a tag check, whether a shot is taken or skipped.
-    private AutoStep nextRouteStep = AutoStep.DRIVE_TO_POINT5;
+    private AutoStep nextRouteStep = AutoStep.DRIVE_TO_POINT3;
     // Latest horizontal angle to the nearest visible AprilTag; NaN means no tag is visible.
     private double lastTargetX = Double.NaN;
     // Nearest visible AprilTag range in inches; NaN means range could not be measured.
     private double lastTargetRangeInches = Double.NaN;
-    // Heading to reach after turning 180 degrees at a tag-check point.
-    private double rotationTarget;
 
     @Override
     public void runOpMode() {
@@ -206,7 +187,7 @@ public class highSideRightBlue2 extends LinearOpMode {
         telemetry.addData("Status", "Ready");
         telemetry.addData("Limelight", limelight.isReady() ? "Ready" : limelight.error());
         // Reminder on where Pedro Pathing paths should be pasted.
-        telemetry.addLine("Edit pathToPoint1 through pathToPoint6() with your Pedro Pathing paths.");
+        telemetry.addLine("Edit pathToPoint1 through pathToPoint4() with your Pedro Pathing paths.");
         // Send initialization information to Driver Station.
         telemetry.update();
 
@@ -270,64 +251,37 @@ public class highSideRightBlue2 extends LinearOpMode {
             case PRELOAD_AIM:
                 aimAtPreload();
                 break;
-            // Fire the preload, then drive from the starting pose to point2.
+            // Fire the preload, then drive from the starting pose to point1.
             case PRELOAD_SHOT:
                 shootFor(PRELOAD_SHOT_TIME_MS, SHOOTER_TARGET_VELOCITY);
                 break;
-            // Follow path1 from start to point1.
+            // Run intake while following path1 from start to point1.
             case DRIVE_TO_POINT1:
+                if (!pathStarted) {
+                    intake.runIn();
+                }
                 followPath(pathToPoint1(), AutoStep.DRIVE_TO_POINT2);
                 break;
-            // Follow path2 from point1 to point2.
+            // Stop intake while following path2 from point1 to point2.
             case DRIVE_TO_POINT2:
-                followPath(pathToPoint2(), AutoStep.INTAKE);
-                break;
-            // Start intake after arriving at point2.
-            case INTAKE:
-                if (!stepInitialized) {
-                    intake.runIn();
-                    stepInitialized = true;
-                }
-                advanceTo(AutoStep.DRIVE_TO_POINT3);
-                break;
-            // Follow path3 to point3 while intake runs.
-            case DRIVE_TO_POINT3:
-                followPath(pathToPoint3(), AutoStep.WAIT_AT_POINT3);
-                break;
-            // Keep the intake running for one second at point3.
-            case WAIT_AT_POINT3:
-                if (stepTimer.milliseconds() >= 1000) {
-                    advanceTo(AutoStep.DRIVE_TO_POINT4);
-                }
-                break;
-            // Stop the floor intake at point3, then follow path4 to point4.
-            case DRIVE_TO_POINT4:
                 intake.stop();
-                followPath(pathToPoint4(), AutoStep.ROTATE_AT_POINT4);
+                followPath(pathToPoint2(), AutoStep.CHECK_TAG_AT_POINT2);
                 break;
-            // Turn in place by 180 degrees before looking for a tag at point4.
-            case ROTATE_AT_POINT4:
-                rotateForTagSearch(AutoStep.CHECK_TAG_AT_POINT4);
+            // Check for an in-range tag at point2, then continue to point3 if absent.
+            case CHECK_TAG_AT_POINT2:
+                beginTagSearch(AutoStep.DRIVE_TO_POINT3);
                 break;
-            // Check point4; shoot if a tag is in range, then continue to point5 either way.
-            case CHECK_TAG_AT_POINT4:
-                beginTagSearch(AutoStep.DRIVE_TO_POINT5);
+            // Follow path3 from point2 to point3.
+            case DRIVE_TO_POINT3:
+                followPath(pathToPoint3(), AutoStep.CHECK_TAG_AT_POINT3);
                 break;
-            // Follow path5 from point4 to point5.
-            case DRIVE_TO_POINT5:
-                followPath(pathToPoint5(), AutoStep.ROTATE_AT_POINT5);
+            // Check for an in-range tag at point3, then park at point4 if absent.
+            case CHECK_TAG_AT_POINT3:
+                beginTagSearch(AutoStep.DRIVE_TO_POINT4);
                 break;
-            // Turn in place by 180 degrees before looking for a tag at point5.
-            case ROTATE_AT_POINT5:
-                rotateForTagSearch(AutoStep.CHECK_TAG_AT_POINT5);
-                break;
-            // Wait briefly at point5 for a tag; shoot if found, then continue to point6 either way.
-            case CHECK_TAG_AT_POINT5:
-                beginTagSearch(AutoStep.DRIVE_TO_POINT6);
-                break;
-            // Follow path6 to point6, the final park point.
-            case DRIVE_TO_POINT6:
-                followPath(pathToPoint6(), AutoStep.FINISHED);
+            // Follow path4 from point3 to the park point4.
+            case DRIVE_TO_POINT4:
+                followPath(pathToPoint4(), AutoStep.FINISHED);
                 break;
             // Aim at the visible in-range tag, or follow the selected fallback route.
             case AIM_AT_GOAL:
@@ -393,34 +347,6 @@ public class highSideRightBlue2 extends LinearOpMode {
         } else if (stepTimer.milliseconds() >= AIM_TIMEOUT_MS) {
             advanceTo(nextStepIfNoTag);
         }
-    }
-
-    // Rotates the robot 180 degrees from its heading on arrival at a tag-check point.
-    private void rotateForTagSearch(AutoStep nextStep) {
-        if (!stepInitialized) {
-            rotationTarget = normalizeAngle(drive.pose().heading() + Math.PI);
-            stepInitialized = true;
-        }
-
-        double headingError = normalizeAngle(rotationTarget - drive.pose().heading());
-        if (Math.abs(Math.toDegrees(headingError)) <= AIM_DEADBAND_DEGREES
-                || stepTimer.milliseconds() >= POINT5_ROTATION_TIMEOUT_MS) {
-            drive.follower().stop();
-            advanceTo(nextStep);
-            return;
-        }
-
-        double turn = clamp(
-                Math.toDegrees(headingError) * AIM_POWER_PER_DEGREE,
-                -AIM_MAX_POWER,
-                AIM_MAX_POWER
-        );
-        drive.follower().manual(0, 0, turn);
-    }
-
-    // Constrains an angle to the shortest signed rotation in radians.
-    private double normalizeAngle(double angle) {
-        return Math.atan2(Math.sin(angle), Math.cos(angle));
     }
 
     // Centers the preload on a visible AprilTag; still fires after timeout if none is visible.
@@ -523,8 +449,8 @@ public class highSideRightBlue2 extends LinearOpMode {
     private void advanceTo(AutoStep nextStep) {
         // Stop leftover shooter outputs before entering another state.
         stopShooting();
-        // Keep floor intake running on the path to point3 and during its one-second collection pause.
-        if (nextStep != AutoStep.DRIVE_TO_POINT3 && nextStep != AutoStep.WAIT_AT_POINT3) {
+        // Intake is enabled only while traveling from the start to point1.
+        if (nextStep != AutoStep.DRIVE_TO_POINT1) {
             intake.stop();
         }
         // Store the new action and begin its timer.
@@ -532,8 +458,6 @@ public class highSideRightBlue2 extends LinearOpMode {
         stepTimer.reset();
         // Allow the next path state to start a new path.
         pathStarted = false;
-        // Allow a timed mechanism state to start its motor once on entry.
-        stepInitialized = false;
     }
 
     // Stops the flywheel and shooter-intake motor.
@@ -593,16 +517,6 @@ public class highSideRightBlue2 extends LinearOpMode {
     // Pedro Pathing path4: point3 to point4.
     private Path pathToPoint4() {
         return Paths.line(point3, point4).reverseTangent();
-    }
-
-    // Pedro Pathing path5: point4 to point5.
-    private Path pathToPoint5() {
-        return Paths.line(point4, point5).reverseTangent();
-    }
-
-    // Pedro Pathing path6: point5 to point6.
-    private Path pathToPoint6() {
-        return Paths.line(point5, point6).reverseTangent();
     }
 
     // Keeps a calculated motor command between its lower and upper limits.

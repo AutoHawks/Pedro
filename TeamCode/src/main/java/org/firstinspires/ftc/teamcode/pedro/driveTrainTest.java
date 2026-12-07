@@ -65,7 +65,6 @@ public class driveTrainTest extends LinearOpMode {
             telemetry.addData("Measured direction", motionDirection(forwardVelocity, strafeVelocity));
             telemetry.addData("Measured forward", "%.2f in/s", forwardVelocity);
             telemetry.addData("Measured strafe", "%.2f in/s", strafeVelocity);
-            telemetry.addLine("Mr. OBrien");
             telemetry.addData("Position (X, Y)", "%.1f, %.1f in",
                     drive.pose().x(), drive.pose().y());
             telemetry.update();
