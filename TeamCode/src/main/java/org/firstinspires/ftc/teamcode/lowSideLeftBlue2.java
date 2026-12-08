@@ -64,15 +64,21 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     private static final double SHOOTER_TARGET_VELOCITY = 1150;
     // Keep the shooter running this long before starting the shooter-intake / transfer motor.
     private static final long SHOOTER_SPINUP_DELAY_MS = 2000;
-    // Keep the floor intake running this long after the driveToShoot2 route begins.
-    private static final long INTAKE_SHUTDOWN_DELAY_MS = 1000;
+    // Keep the floor intake running this long after the DRIVE_TO_SHOOT2 state begins.
+    private static final long INTAKE_SHUTDOWN_DELAY_MS = 2000;
+    // Pause at the intake endpoint before starting the driveToShoot2 route.
+    private static final long INTAKE_ENDPOINT_PAUSE_MS = 1000;
+    // Pause partway through the intake route before continuing to its endpoint.
+    private static final long INTAKE_MIDPOINT_PAUSE_MS = 1000;
 
     // Maximum feed duration for a tag-assisted shot.
     private static final long GOAL_SHOT_TIME_MS = 4500;
     // Maximum time to aim; after this the state machine continues even without alignment.
     private static final long AIM_TIMEOUT_MS = 2000;
-    // Scale Pedro's path speed limit for the intake approach only.
-    private static final double DRIVE_TO_INTAKE_SPEED_SCALE = 0.5;
+    // Scale Pedro's target path velocity for each intake-route segment.
+    private static final double DRIVE_TO_INTAKE_FIRST_SEGMENT_SPEED_SCALE = 0.50;
+    private static final double DRIVE_TO_INTAKE_FINAL_SEGMENT_SPEED_SCALE = 0.10;
+    private static final double DRIVE_TO_INTAKE_PAUSE_FRACTION = 0.75;
     // Skip to the next route segment if pose stops making measurable progress.
     private static final long PATH_STALL_TIMEOUT_MS = 2000;
     private static final double PATH_PROGRESS_DISTANCE_INCHES = 0.5;
@@ -99,6 +105,9 @@ public class lowSideLeftBlue2 extends LinearOpMode {
         DRIVE_TO_ROTATE,
         DRIVE_TO_WALL,
         DRIVE_TO_INTAKE,
+        WAIT_DURING_INTAKE,
+        DRIVE_TO_INTAKE_END,
+        WAIT_AFTER_INTAKE,
         DRIVE_TO_SHOOT2_THROUGH1,
         DRIVE_TO_SHOOT2_THROUGH2,
         DRIVE_TO_SHOOT2_THROUGH3,
@@ -125,12 +134,12 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     // CHANGE THESE POSES: paste your Pedro starting point and waypoint coordinates here.
     // Values are X inches, Y inches, and heading in degrees.
     private final Pose start = poseFactory.of(81.6488, 9.0516, -90);
-    private final Pose driveToRotate = poseFactory.of(83, 32.6166, 0);
-    private final Pose driveToWallStart = poseFactory.of(83, 32.6166, 0);
-    private final Pose driveToWall = poseFactory.of(83, 129.6871, 0);
-    private final Pose driveToIntakeStart = poseFactory.of(83, 129.6871, 0);
-    private final Pose driveToIntake = poseFactory.of(131.5, 132.85, 0);
-    private final Pose driveToShoot2Start = poseFactory.of(131.5, 132.85, 0);
+    private final Pose driveToRotate = poseFactory.of(82, 32.6166, 0);
+    private final Pose driveToWallStart = poseFactory.of(82, 32.6166, 0);
+    private final Pose driveToWall = poseFactory.of(82, 130, 0);
+    private final Pose driveToIntakeStart = poseFactory.of(82, 130, 0);
+    private final Pose driveToIntake = poseFactory.of(133, 134.5, 0);
+    private final Pose driveToShoot2Start = poseFactory.of(133, 134.5, 0);
     private final Pose driveToShoot2 = poseFactory.of(82.5725, 15.1475, -90);
     private final Pose driveToShoot2Through1 = poseFactory.of(126.4961, 114.1462, 0);
     private final Pose driveToShoot2Through2 = poseFactory.of(121.8586, 97.2452, 0);
@@ -166,6 +175,7 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     private double lastProgressX;
     private double lastProgressY;
     private double lastProgressHeading;
+    private Pose driveToIntakePausePoint;
     // Ensures timed mechanism actions are started only once per state.
     private boolean stepInitialized;
     // Tracks whether the shooter-intake / transfer motor is currently running.
@@ -303,8 +313,43 @@ public class lowSideLeftBlue2 extends LinearOpMode {
                 if (!stepInitialized) {
                     intake.runIn();
                     stepInitialized = true;
+                    Pose intakeStart = drive.pose();
+                    driveToIntakePausePoint = poseFactory.of(
+                            intakeStart.x()
+                                    + (driveToIntake.x() - intakeStart.x())
+                                    * DRIVE_TO_INTAKE_PAUSE_FRACTION,
+                            intakeStart.y()
+                                    + (driveToIntake.y() - intakeStart.y())
+                                    * DRIVE_TO_INTAKE_PAUSE_FRACTION,
+                            intakeStart.heading()
+                    );
                 }
-                followPath(pathToIntake(), AutoStep.DRIVE_TO_SHOOT2_THROUGH1);
+                followPath(
+                        pathToIntake(
+                                driveToIntakePausePoint,
+                                DRIVE_TO_INTAKE_FIRST_SEGMENT_SPEED_SCALE
+                        ),
+                        AutoStep.WAIT_DURING_INTAKE
+                );
+                break;
+            case WAIT_DURING_INTAKE:
+                if (stepTimer.milliseconds() >= INTAKE_MIDPOINT_PAUSE_MS) {
+                    advanceTo(AutoStep.DRIVE_TO_INTAKE_END);
+                }
+                break;
+            case DRIVE_TO_INTAKE_END:
+                followPath(
+                        pathToIntake(
+                                driveToIntake,
+                                DRIVE_TO_INTAKE_FINAL_SEGMENT_SPEED_SCALE
+                        ),
+                        AutoStep.WAIT_AFTER_INTAKE
+                );
+                break;
+            case WAIT_AFTER_INTAKE:
+                if (stepTimer.milliseconds() >= INTAKE_ENDPOINT_PAUSE_MS) {
+                    advanceTo(AutoStep.DRIVE_TO_SHOOT2_THROUGH1);
+                }
                 break;
             // Follow driveToShoot2 through its intermediate points.
             case DRIVE_TO_SHOOT2_THROUGH1:
@@ -489,12 +534,11 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     private void advanceTo(AutoStep nextStep) {
         // Stop leftover shooter outputs before entering another state.
         stopShooting();
-        if (nextStep == AutoStep.DRIVE_TO_SHOOT2_THROUGH1) {
+        if (nextStep == AutoStep.DRIVE_TO_SHOOT2) {
             intakeShutdownPending = true;
             intakeShutdownTimer.reset();
         }
-        // Keep intake running through driveToIntake and briefly into driveToShoot2.
-        if (nextStep != AutoStep.DRIVE_TO_INTAKE && !intakeShutdownPending) {
+        if (!isIntakeRouteStep(nextStep) && !intakeShutdownPending) {
             intake.stop();
         }
         // Store the new action and begin its timer.
@@ -504,6 +548,26 @@ public class lowSideLeftBlue2 extends LinearOpMode {
         pathStarted = false;
         // Allow a timed mechanism state to start its motor once on entry.
         stepInitialized = false;
+    }
+
+    private boolean isIntakeRouteStep(AutoStep candidate) {
+        switch (candidate) {
+            case DRIVE_TO_INTAKE:
+            case WAIT_DURING_INTAKE:
+            case DRIVE_TO_INTAKE_END:
+            case WAIT_AFTER_INTAKE:
+            case DRIVE_TO_SHOOT2_THROUGH1:
+            case DRIVE_TO_SHOOT2_THROUGH2:
+            case DRIVE_TO_SHOOT2_THROUGH3:
+            case DRIVE_TO_SHOOT2_THROUGH4:
+            case DRIVE_TO_SHOOT2_THROUGH5:
+            case DRIVE_TO_SHOOT2_THROUGH6:
+            case DRIVE_TO_SHOOT2_THROUGH7:
+            case DRIVE_TO_SHOOT2:
+                return true;
+            default:
+                return false;
+        }
     }
 
     private void updateIntakeShutdown() {
@@ -567,13 +631,10 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     }
 
     // Path from driveToWall to driveToIntake.
-    private Path pathToIntake() {
-        return Paths.line(drive.pose(), driveToIntake)
+    private Path pathToIntake(Pose target, double speedScale) {
+        return Paths.line(drive.pose(), target)
                 .tangent()
-                .with(Constants.foresightConfig.maxPathSpeed.at(
-                        Constants.foresightConfig.maxPathSpeed.get()
-                                * DRIVE_TO_INTAKE_SPEED_SCALE
-                ));
+                .with(Constants.foresightConfig.maxPathSpeed.at(speedScale));
     }
 
     private Path pathShoot2Through1() {
