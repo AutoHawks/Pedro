@@ -66,7 +66,7 @@ public class autoTemplate extends LinearOpMode {
     // Shoot only when the nearest visible AprilTag is at or closer than this distance.
     private static final double SHOOTING_RANGE_INCHES = 24;
     // Shooter wheel target speed, in the motor's velocity units.
-    private static final double SHOOTER_TARGET_VELOCITY = 1125;
+    private static final double SHOOTER_TARGET_VELOCITY = 1150;
     // Keep the shooter running this long before starting the shooter-intake / transfer motor.
     private static final long SHOOTER_SPINUP_DELAY_MS = 2000;
 
@@ -80,6 +80,10 @@ public class autoTemplate extends LinearOpMode {
     private static final long GOAL_SHOT_TIME_MS = 2500;
     // Maximum time to aim; after this the state machine continues even without alignment.
     private static final long AIM_TIMEOUT_MS = 2000;
+    // Advance past a path segment if localization shows no progress for this long.
+    private static final long PATH_STALL_TIMEOUT_MS = 2000;
+    private static final double PATH_PROGRESS_DISTANCE_INCHES = 0.5;
+    private static final double PATH_PROGRESS_HEADING_DEGREES = 2.0;
     // If the tag is within this many degrees of image center, aim is considered complete.
     private static final double AIM_DEADBAND_DEGREES = 1.5;
     // Proportional conversion from horizontal tag error (degrees) to turn power.
@@ -139,10 +143,15 @@ public class autoTemplate extends LinearOpMode {
 
     // Timer restarted every time the state machine enters a new action.
     private final ElapsedTime stepTimer = new ElapsedTime();
+    // Tracks how long the active path has gone without measurable pose progress.
+    private final ElapsedTime pathProgressTimer = new ElapsedTime();
     // First state to run after the Driver Station starts autonomous.
     private AutoStep step = AutoStep.PRELOAD_SHOT;
     // Prevents restarting a Pedro path every loop iteration.
     private boolean pathStarted;
+    private double lastProgressX;
+    private double lastProgressY;
+    private double lastProgressHeading;
     // Ensures timed mechanism actions are started only once per state.
     private boolean stepInitialized;
     // Tracks whether the shooter-intake / transfer motor is currently running.
@@ -314,10 +323,38 @@ public class autoTemplate extends LinearOpMode {
         if (!pathStarted) {
             drive.follower().follow(path);
             pathStarted = true;
+            Pose pose = drive.pose();
+            lastProgressX = pose.x();
+            lastProgressY = pose.y();
+            lastProgressHeading = pose.heading();
+            pathProgressTimer.reset();
         // Pedro leaves FOLLOW mode when the path is complete.
         } else if (!drive.follower().following()) {
             pathStarted = false;
             advanceTo(nextStep);
+        } else {
+            Pose pose = drive.pose();
+            double dx = pose.x() - lastProgressX;
+            double dy = pose.y() - lastProgressY;
+            double headingDelta = Math.atan2(
+                    Math.sin(pose.heading() - lastProgressHeading),
+                    Math.cos(pose.heading() - lastProgressHeading)
+            );
+            boolean madeProgress =
+                    Math.hypot(dx, dy) >= PATH_PROGRESS_DISTANCE_INCHES
+                            || Math.abs(Math.toDegrees(headingDelta))
+                            >= PATH_PROGRESS_HEADING_DEGREES;
+
+            if (madeProgress) {
+                lastProgressX = pose.x();
+                lastProgressY = pose.y();
+                lastProgressHeading = pose.heading();
+                pathProgressTimer.reset();
+            } else if (pathProgressTimer.milliseconds() >= PATH_STALL_TIMEOUT_MS) {
+                drive.follower().stop();
+                pathStarted = false;
+                advanceTo(nextStep);
+            }
         }
     }
 

@@ -21,7 +21,7 @@ public class TeamCodeSM extends LinearOpMode {
     private ElapsedTime shotTimer;
     private ElapsedTime shooterIntakeTimer;
 
-    private static final double LAUNCHER_TARGET_VELOCITY = 1125;
+    private static final double LAUNCHER_TARGET_VELOCITY = 1150;
     private static final double LAUNCHER_MIN_VELOCITY = 1075;
 
     private static final double TIME_BETWEEN_SHOTS = 2.0;

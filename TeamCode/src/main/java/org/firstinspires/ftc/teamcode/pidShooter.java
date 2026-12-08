@@ -39,7 +39,7 @@ public class pidShooter extends LinearOpMode {
         try {
             while (opModeIsActive()) {
                 if (gamepad1.xWasPressed()) {
-                    shooter.setVelocity(1100);
+                    shooter.setVelocity(1150);
                 } else if (gamepad1.aWasPressed()) {
                     shooter.setVelocity(0);
                 }

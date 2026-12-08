@@ -28,7 +28,7 @@ public class lowSideRightBlue extends LinearOpMode {
     // Delay at the start of auto (milliseconds). 5000 = 5 seconds.
     private static final long START_DELAY_MS = 8000;
     private static final long SHOOTING_DELAY_MS = 10000;
-    private static final double LAUNCHER_TARGET_VELOCITY = 1125;
+    private static final double LAUNCHER_TARGET_VELOCITY = 1150;
     private static final double LAUNCHER_MIN_VELOCITY = 1075;
     // Shooter intake runs at fixed 0.5 power.
 

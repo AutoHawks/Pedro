@@ -61,7 +61,7 @@ public class highSideRightBlue2 extends LinearOpMode {
     // Shoot only when the nearest visible AprilTag is at or closer than this distance.
     private static final double SHOOTING_RANGE_INCHES = 24;
     // Shooter wheel target speed, in the motor's velocity units.
-    private static final double SHOOTER_TARGET_VELOCITY = 1125;
+    private static final double SHOOTER_TARGET_VELOCITY = 1150;
     // Start the shooter intake one second after the shooter wheel starts.
     private static final long SHOOTER_SPINUP_DELAY_MS = 1000;
     // Shot duration leaves 1.5 seconds for the shooter intake after its start delay.

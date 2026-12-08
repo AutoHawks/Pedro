@@ -136,7 +136,7 @@ public class TeamCode extends LinearOpMode {
                 } else if (gamepad1.b) {
                     intake.stop();
                 } else if (gamepad1.x) {
-                    shooter.setVelocity(1300);
+                    shooter.setVelocity(1150);
                     shooterIntake.run();
                 } else if (gamepad1.a) {
                     shooter.setVelocity(0);
@@ -191,7 +191,7 @@ public class TeamCode extends LinearOpMode {
         ElapsedTime driveTimer;
 
         launchTime = new ElapsedTime();
-        LAUNCHER_TARGET_VELOCITY = 1125;
+        LAUNCHER_TARGET_VELOCITY = 1150;
         LAUNCHER_MIN_VELOCITY = 1075;
         TIME_BETWEEN_SHOTS = 2;
         DRIVE_SPEED = 0.5;
