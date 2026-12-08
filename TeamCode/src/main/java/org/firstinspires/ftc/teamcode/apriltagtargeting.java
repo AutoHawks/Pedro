@@ -34,15 +34,31 @@
  *       left stick   translate in the robot's own frame
  *       right stick  rotate
  *
- *   ARMED (press Y) is "aim + grid":
+ *   ARMED (hold RB) is "aim + grid":
  *       left stick   translate in a FIXED field frame anchored to the heading
- *                    the robot held just before Y was pressed, so the chassis
+ *                    the robot held just before RB was pressed, so the chassis
  *                    heading stops mattering: push forward and it drives the
  *                    same compass direction however the robot is turned
- *       rotation     the AprilTag aim owns it; the right stick is ignored
+ *       rotation     the AprilTag aim owns it while a tag is in view; with no
+ *                    tag in view the right stick rotates instead, so the driver
+ *                    can turn to find one. Nothing rotates on its own.
  *
- *   The grid stays put until the next arm; pressing Y again re-anchors it to
- *   wherever the robot was last facing.
+ *   Translation and aim are independent: the aim only ever fills in the turn
+ *   command. Arming, having a tag, losing a tag, or the aim being busy can
+ *   never stop, scale, or redirect the left stick. The only difference is that
+ *   the stick vector is expressed in the grid frame instead of the robot frame.
+ *
+ *   The control loop is split in two on purpose. Everything drive-critical (RB
+ *   arming, the D-pad sign/alliance switches, reading the sticks, mixing onto
+ *   the wheels) runs first and unconditionally. The camera, the aim, the
+ *   mechanism and the telemetry run inside a try/catch. If any of those throw,
+ *   the reason appears on the "Fault" line and the robot still drives. A dead
+ *   camera must never mean a robot that will not move. The "Wheels" line shows
+ *   the four powers as actually written, which is the last thing this code can
+ *   do: nonzero there and still wheels means wiring, a hub port or a brake.
+ *
+ *   RB is a HOLD: keep it down to stay armed, let go to disarm. The grid frame
+ *   re-anchors on every press to wherever the robot was last facing.
  *
  *   Both modes snap the stick DIRECTION onto the nearest of the eight 45 deg
  *   spokes whenever it is within SNAP_WINDOW_DEG (4 deg). Holding the stick at
@@ -57,6 +73,18 @@
  *   aim gets the bigger parked cap and swings round briskly. The "Turn" line
  *   shows BOOST while that is active.
  *
+ *   Range boost: the aim command is scaled up with tag distance in a straight
+ *   line. At AIM_RANGE_NEAR_M or closer it is unchanged (1.0x), it climbs
+ *   linearly to 1 + AIM_RANGE_BOOST at AIM_RANGE_FAR_M, and holds that value
+ *   further out. AIM_RANGE_BOOST is a fraction: 0.60 = +60%. The range is read
+ *   from the live Limelight pose every frame, armed or not, so the boost is
+ *   already in place the instant RB is pressed. The "Aim" line shows it as
+ *   "boost 1.60x". A tag with no pose solve reads 1.00x.
+ *
+ *   Note: while you are translating, MOVE_AIM_DERATE shrinks the aim's cap, so
+ *   the boost is applied to that smaller cap. The full boost is most visible
+ *   parked (after IDLE_BOOST_MS), where the aim uses the bigger idle cap.
+ *
  *   Detection latency: the Limelight is polled at 100 Hz and the control loop
  *   runs faster still, while the Driver Station screen refreshes at 25 Hz. The
  *   motors therefore react to a fresh frame within a few milliseconds; only
@@ -68,25 +96,31 @@
  *   chassis is built, not on the maths: D-pad left flips it while running.
  *
  * ---------------------------------------------------------------------------
- * SHOOTER TEST  (boilerplate for tuning, not a match sequence)
+ * SHOOTER MECHANISM  (manual, same controls as the match OpMode)
  * ---------------------------------------------------------------------------
- *   LT toggles the floor intake on and off. It is completely independent of
- *   everything else and stays where you put it.
+ *   Every part is a switch, so the mechanism behaves exactly as it does in
+ *   pidShooter and the drivers' muscle memory transfers:
  *
- *   RT is HELD, not toggled, and runs a three-state machine:
+ *       X   flywheel ON  (1100 ticks/s)      A   flywheel OFF
+ *       Y   floor intake ON                  B   floor intake OFF
+ *       LB  feed wheel toggle (half power)
  *
- *       IDLE      everything off
- *       SPIN_UP   flywheel at full power, feed still off
- *       FEEDING   flywheel still at full power, feed wheel now running
+ *   The blocker servo is gone: it is parked closed at init and never driven.
+ *   RB belongs to the aim now, so it is not a mechanism button.
  *
- *   SPIN_UP lasts SHOOTER_SPINUP_MS (0.8 s) so the flywheel reaches speed
- *   before a ball is pushed in. Release RT at any point and it drops straight
- *   back to IDLE, which also stops the feed immediately.
+ *   The flywheel uses the SDK's own velocity PID, exactly as the proven
+ *   pidShooter OpMode does: RUN_USING_ENCODER with
+ *   setVelocityPIDFCoefficients(300, 0, 0, 10) and setVelocity(1100). That
+ *   1100 is ENCODER TICKS PER SECOND, not RPM -- about 2,357 rpm at 28 counts
+ *   per revolution. The motor controller holds it, so a ball or a battery sag
+ *   is corrected without any loop in this file.
  *
- *   Powers are all 1.0 for now. The "Shooter" line shows the state, the two
- *   powers, and RPM from the shooter's encoder, so the 0.8 s and the powers
- *   can be tuned against a real number. If a motor spins the wrong way, flip
- *   its setDirection() line in initShooter().
+ *   Nothing is sequenced: spin the wheel with X, then toggle the feed with LB.
+ *   That is the same order the match code needs.
+ *
+ *   The "Shooter" line shows on/off, actual vs target ticks, RPM, and the feed
+ *   state. If a motor spins the wrong way, flip its setDirection() line in
+ *   initShooter().
  *
  *   This runs whether or not the Limelight is connected, so the mechanism can
  *   be tested on its own.
@@ -101,9 +135,9 @@
  *   is left is then the only definition of orderTargets(), so it is the one
  *   that runs. There is no mode constant to change and no switch to edit.
  *
- *     A  BY SIZE       biggest apparent area first   (nearest / clearest)
- *     B  BY POSITION   smallest |tx| first           (most centred in view)
- *     C  RANDOM        shuffled every frame          (test / sanity check)
+ *     A  BY TAG FACING  front-on tag first           (tag that faces us)
+ *     B  BY POSITION    smallest |tx| first          (most centred in view)
+ *     C  RANDOM         shuffled every frame         (test / sanity check)
  *
  *   Uncomment the one you want BEFORE deleting the one that is active,
  *   otherwise the file stops compiling in between.
@@ -124,13 +158,35 @@
  *   block is dropped in buildTargets() exactly like a tag that was never in
  *   view, so the ordering strategy never sees it either.
  *
+ *   CHOOSING THE ALLIANCE BEFORE START
+ *   The Driver Station shows the alliance on the FIRST line of telemetry,
+ *   before anything else:
+ *
+ *       === ALLIANCE ===   >>> RED <<<     BLUE
+ *       Tags               RED 31-37   |   BLUE 38-45
+ *       >>> CHANGE TEAM <<<  D-pad RIGHT, then press START
+ *
+ *   The active team is the one wrapped in >>> <<<. D-pad right flips it at
+ *   INIT (nothing else responds before START, so a stray button cannot start
+ *   the shooter or arm the aim while the robot is being carried). The choice
+ *   carries into the match, and D-pad right still flips it live if needed.
+ *   The "In view" line then shows how many tags of each block are visible, so
+ *   a wrong selection is obvious immediately.
+ *
  *   TEAM_RED_START is only the boot value; D-pad right flips the alliance live
  *   and clears any held target, so one robot can be switched between red and
  *   blue without recompiling. Switching also resets the ID gate to "any" if it
  *   was pointing at the other team's block.
  *
- *   The bumper gate cycle is alliance-aware: it only offers "any" plus the
- *   active team's IDs that are actually in view.
+ *   The gate cycle is alliance-aware: it only offers "any" plus the active
+ *   team's IDs that are actually in view.
+ *
+ *   STICKY PICK: after the strategy orders the list, applyStickyPick() keeps
+ *   the ID the robot is already locked onto at the front while that ID is
+ *   still in the LIVE frame. Two near-equal tags therefore cannot swap the
+ *   pick and twitch the aim. The lock is renewed only by a live frame and is
+ *   released after STICKY_HOLD_MS (1.5 s) without one. Switching alliance,
+ *   stepping the gate, changing pipeline, or gamepad2 B all clear it.
  *
  * ---------------------------------------------------------------------------
  * THE APRILTAG ID GATE
@@ -148,11 +204,11 @@
  *   tag that fails either check is dropped exactly like a tag that was never
  *   in view.
  *
- *   At runtime the bumpers walk the gate through "any" plus the IDs actually
+ *   At runtime Back / Start walk the gate through "any" plus the IDs actually
  *   in view, so you can point at any tag without recompiling:
  *
- *       RB   next ID       (-1 -> #2 -> #5 -> -1 ...)
- *       LB   previous ID
+ *       Start   next ID       (-1 -> #2 -> #5 -> -1 ...)
+ *       Back    previous ID
  *
  *   TARGET_ID_GATE is only the STARTUP value. If the gate is set to an ID that
  *   is not in view, the target reads "none" on purpose -- that is the gate
@@ -161,43 +217,96 @@
  * ---------------------------------------------------------------------------
  * WHAT IT PRINTS
  * ---------------------------------------------------------------------------
+ *   === ALLIANCE ===  the active team, wrapped in >>> <<<, first line on screen
+ *   Tags        both teams' ID blocks, so the mapping is never in doubt
+ *   >>> CHANGE TEAM <<<  D-pad RIGHT hint (shown only before START)
  *   Limelight   connection state and how the device was found
  *   Camera      pipeline index/type, fps, temperature, CPU
- *   Result      live or held, frame age, capture latency, tag count
+ *   Result      frame age, capture latency, tag count
  *   Order       which strategy is compiled in
- *   Team        active alliance, its ID block, and how many are in view
+ *   In view     how many RED and how many BLUE tags are visible right now
  *   Gate        the active ID gate and every ID currently visible
  *   Turn        armed/disarmed, live sign, the turn command in use, BOOST
  *   Drive       stick frame (robot / grid + heading), snapped stick angle,
- *               and stick magnitude
+ *               stick magnitude, and the translation that actually reached the
+ *               mixer after the grid frame was applied ("-> fwd/str")
+ *   Wheels      the four wheel powers as actually written to the motors. If
+ *               these are nonzero and the robot is still, the fault is wiring,
+ *               a hub port or a brake, not this code.
+ *   Fault       the first exception caught in the running loop, if any. The
+ *               loop is split so that a camera, aim, mechanism or telemetry
+ *               fault can never stop the drivetrain: the sticks keep working
+ *               and this line says what broke.
  *   Aux motors  every configured DcMotor that is not one of the four drive
  *               motors (shooter, intake, ...). Discovery only: not powered.
- *   Intake      on/off (LT toggle)
- *   Shooter     state machine, flywheel power, feed power, shooter RPM
+ *   Intake      on/off and power (Y on, B off)
+ *   Shooter     flywheel on/off, actual / target ticks per second, RPM, feed
+ *   Blocker     parked closed; the servo is no longer driven
  *   Config motors  every DcMotor name the hub actually has (only shown when
  *               the four drive motors could not be found, so a config typo is
  *               visible on the Driver Station instead of guessed at)
- *   Target      the chosen tag: family, id, tx/ty, raw area, range
- *   Aim         error, error rate, predicted error, turn command
+ *   Target      the chosen tag: family, id, tx/ty, raw area, range, facing.
+ *               Prefixed
+ *               "HELD" when the current frame has no tag and the line is just
+ *               remembering the last one.
+ *   Aim         error, error rate, predicted error, turn command, range boost
  *   List        the whole ordered list, first few entries
+ *
+ * ---------------------------------------------------------------------------
+ * WHEN THE TARGET DISAPPEARS
+ * ---------------------------------------------------------------------------
+ *   Losing the tag must not leave the robot rotating. The aim only runs on a
+ *   tag that is in the CURRENT frame:
+ *
+ *       tag in frame     aim normally, turn toward it
+ *       tag gone         turn command is exactly 0, so the drivetrain brakes
+ *                        and stays put -- the robot never rotates on its own.
+ *                        If RB is still held, the right stick rotates again,
+ *                        so the driver can turn to find a tag by hand. The
+ *                        predictor and any half-finished fine pulse are reset,
+ *                        so the next tag is approached from rest instead of
+ *                        inheriting a stale lead.
+ *
+ *   The last target is still remembered for HOLD_LAST_MS, but only to keep the
+ *   screen readable; it is shown as "HELD" and is never used to steer. That is
+ *   the difference between a display cache and a control input.
  *
  * ---------------------------------------------------------------------------
  * CONTROLS
  * ---------------------------------------------------------------------------
- *   Y .................. arm / disarm aim + grid (starts disarmed)
  *   left stick ......... drive (snaps to 8 spokes within 4 deg)
- *   right stick ........ rotate, disarmed only
- *   LT ................. toggle the floor intake on / off
- *   RT (hold) .......... shoot: flywheel spins up, then feeds after 0.8 s;
- *                        both stay on while held
+ *   right stick ........ rotate, when disarmed or when no tag is in view
+ *   RB (hold) .......... aim + grid: keep held to track the focused tag
+ *
+ *   Shooter mechanism, same as the match OpMode:
+ *   X / A .............. flywheel on / off (1100 ticks/s)
+ *   Y / B .............. floor intake on / off
+ *   LB ................. feed wheel toggle (half power)
+ *
+ *   Aim and camera:
  *   D-pad left ......... flip the drivetrain turn direction, live
- *   D-pad right ........ switch alliance RED <-> BLUE, live
+ *   D-pad right ........ switch alliance RED <-> BLUE (works at INIT and live)
  *   D-pad up / down .... previous / next pipeline (0 - 9)
- *   LB / RB ............ previous / next AprilTag ID gate ("any", then each
+ *   Back / Start ....... previous / next AprilTag ID gate ("any", then each
  *                        ID of the active team currently in view)
- *   B .................. reload the active pipeline
- *   X .................. drop the held target
- *   A .................. restart the Limelight stream
+ *
+ *   Optional second controller (debug, never needed in a match):
+ *   X .................. reload the active pipeline
+ *   Y .................. restart the Limelight stream
+ *   B .................. drop the held target and the sticky lock
+ *   D-pad left / right . nudge the camera mount yaw, 0.5 deg (see CAMERA
+ *                        MOUNT YAW); copy the value into the constant
+ *
+ * ---------------------------------------------------------------------------
+ * CAMERA MOUNT YAW
+ * ---------------------------------------------------------------------------
+ *   If the robot consistently settles a few degrees off a tag -- the same few
+ *   degrees for red and blue -- the Limelight is twisted on its bracket. That
+ *   is one physical number, so there is one constant:
+ *   CAMERA_MOUNT_YAW_DEG. Positive points the robot further RIGHT of the tag,
+ *   negative further LEFT. Dial it in with gamepad2 D-pad left / right and
+ *   watch the "cam" number on the Aim line, then bake the final value into the
+ *   constant.
  *
  * ---------------------------------------------------------------------------
  * BEFORE TAGS CAN APPEAR
@@ -261,9 +370,12 @@ import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.IMU;
+import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.SerialNumber;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -306,10 +418,10 @@ public class apriltagtargeting extends LinearOpMode {
     // ignored. Both the "leftFront" style and the "frontLeft" style are
     // listed so this file survives being moved between the team's robots.
     // ---------------------------------------------------------------------
-    private static final String[] LEFT_FRONT_NAMES  = { "leftFront",  "frontLeft",  "fl" };
-    private static final String[] LEFT_REAR_NAMES   = { "leftRear",   "backLeft",   "bl" };
-    private static final String[] RIGHT_FRONT_NAMES = { "rightFront", "frontRight", "fr" };
-    private static final String[] RIGHT_REAR_NAMES  = { "rightRear",  "backRight",  "br" };
+    private static final String[] LEFT_FRONT_NAMES  = { "leftFront",  "frontLeft",  "fl", "lf" };
+    private static final String[] LEFT_REAR_NAMES   = { "leftRear",   "backLeft",   "leftBack", "bl", "lr" };
+    private static final String[] RIGHT_FRONT_NAMES = { "rightFront", "frontRight", "fr", "rf" };
+    private static final String[] RIGHT_REAR_NAMES  = { "rightRear",  "backRight",  "rightBack", "br", "rr" };
 
     // ---------------------------------------------------------------------
     // Shooter motor names. Same candidate-list idea. "intake" is the floor
@@ -320,27 +432,54 @@ public class apriltagtargeting extends LinearOpMode {
     private static final String[] SHOOTER_NAMES = { "shooter", "Shooter", "flywheel" };
     private static final String[] FEED_NAMES    = { "shooterIntake", "shooter_intake",
             "feed", "Feed" };
+    private static final String[] INTAKE_L_NAMES = { "intakeServoL", "intake_servo_l" };
+    private static final String[] INTAKE_R_NAMES = { "intakeServoR", "intake_servo_r" };
+    private static final String[] BLOCKER_NAMES  = { "blocker", "Blocker" };
 
     // ---------------------------------------------------------------------
-    // Shooter test -- boilerplate for tuning, not a match-ready sequence
+    // Shooter mechanism -- manual, exactly like the match OpMode pidShooter
     // ---------------------------------------------------------------------
-    // LT toggles the intake. RT is HELD to shoot: the flywheel spins up first,
-    // then after SHOOTER_SPINUP_MS the feed wheel starts so the ball goes in
-    // while the shooter is already at speed. Release RT and everything stops.
-    private static final double INTAKE_POWER           = 1.0;
-    private static final double SHOOTER_POWER          = 1.0;
-    private static final double FEED_POWER             = 1.0;
-    private static final long   SHOOTER_SPINUP_MS      = 800;
-    private static final double TRIGGER_THRESHOLD      = 0.5;
+    // Nothing here is automatic: every part is a switch, so the mechanism
+    // behaves the same on this robot as it does in a match.
+    //
+    //   X   flywheel to SHOOTER_TARGET_TICKS        A   flywheel to 0
+    //   Y   floor intake on                         B   floor intake off
+    //   LB  feed wheel toggle (0.5)
+    //
+    // The blocker servo is gone: nothing drives it any more, so it is parked
+    // closed at init and left alone. RB is now the aim button (see below).
+    private static final double INTAKE_POWER      = 1.0;    // floor intake
+    private static final double FEED_POWER        = 0.50;   // shooterIntake, half
 
-    // RPM readout. goBILDA 5202 motors have 28 encoder counts per revolution
-    // of the MOTOR shaft; set SHOOTER_GEAR_RATIO to the gearbox ratio to get
-    // output-shaft RPM instead (e.g. 19.2 for a 19.2:1). Only affects the
-    // number on screen, never the motor power.
+    // ---------------------------------------------------------------------
+    // Flywheel speed -- the SDK's own velocity PID
+    // ---------------------------------------------------------------------
+    // This is deliberately the same mechanism as the proven pidShooter OpMode:
+    // the flywheel is a DcMotorEx in RUN_USING_ENCODER, and the motor
+    // controller holds a velocity for us.
+    //
+    //     setVelocityPIDFCoefficients(P, I, D, F)  = (300, 0, 0, 10)
+    //     setVelocity(SHOOTER_TARGET_TICKS)
+    //
+    // SHOOTER_TARGET_TICKS is ENCODER TICKS PER SECOND, not RPM -- that is what
+    // setVelocity() takes. At 28 counts per revolution, 1100 t/s is
+    // 2357 rpm at the motor shaft, which is exactly what pidShooter runs.
+    // If you want a true 1,100 rpm instead, the number is 513.
+    private static final double  SHOOTER_TARGET_TICKS = 1100.0;
+    private static final double  SHOOTER_PID_P        = 300.0;
+    private static final double  SHOOTER_PID_I        = 0.0;
+    private static final double  SHOOTER_PID_D        = 0.0;
+    private static final double  SHOOTER_PID_F        = 10.0;
+
+    // Blocker servo. 0 = closed, 0.5 = open, same as pidShooter.
+    private static final double  BLOCKER_CLOSED       = 0.0;
+    private static final double  BLOCKER_OPEN         = 0.5;
+
+    // Encoder -> RPM for the readout only. goBILDA 5202 motors have 28 counts
+    // per revolution of the MOTOR shaft; set SHOOTER_GEAR_RATIO to the gearbox
+    // ratio to display output-shaft RPM instead (e.g. 19.2 for a 19.2:1).
     private static final double SHOOTER_COUNTS_PER_REV = 28.0;
     private static final double SHOOTER_GEAR_RATIO     = 1.0;
-    private static final long   RPM_SAMPLE_MS          = 100;
-    private static final double RPM_ALPHA              = 0.4;
 
     // ---------------------------------------------------------------------
     // Polling
@@ -366,10 +505,19 @@ public class apriltagtargeting extends LinearOpMode {
     private static final long   STATUS_REFRESH_MS = 1000;
 
     // A tag that drops out for a frame or two should not blank the screen, so
-    // the last non-empty list is reused for this long.
+    // the last non-empty list is reused for this long. DISPLAY ONLY: the aim
+    // never turns toward a held tag, otherwise a lost target would leave the
+    // robot rotating at a tag that is already behind it.
     private static final long   HOLD_LAST_MS      = 500;
     // A result older than this counts as "no target" no matter what it says.
     private static final double MAX_RESULT_AGE_MS = 500.0;
+
+    // Sticky pick: once the robot has locked onto a tag ID, it keeps that ID
+    // at the front of the list while the tag is still in the CURRENT frame, so
+    // a blink in the 3D pose or two near-equal tags cannot swap the pick and
+    // twitch the aim. The lock is dropped when the ID has not been seen live
+    // for this long, so it cannot latch onto a tag that has driven away.
+    private static final long   STICKY_HOLD_MS    = 1500;
 
     private static final long   LOG_INTERVAL_MS   = 500;
     private static final int    MAX_LISTED        = 4;
@@ -383,7 +531,7 @@ public class apriltagtargeting extends LinearOpMode {
     //   >=0  only that exact tag ID. A tag #7 is the number printed on the tag,
     //        not its position in the list.
     //
-    // This is only the STARTUP value. The bumpers change it at runtime, so you
+    // This is only the STARTUP value. Back / Start change it at runtime, so you
     // can point at any tag without recompiling. Setting it to an ID that is not
     // in view is legal: the target simply reads "none" until that tag appears.
     private static final int    TARGET_ID_GATE    = -1;
@@ -398,14 +546,46 @@ public class apriltagtargeting extends LinearOpMode {
     //   RED    31 - 37
     //   BLUE   38 - 45
     //
-    // TEAM_RED_START is only the value the OpMode boots with; D-pad right flips
-    // it live, so a shared robot can be switched between alliances without a
-    // recompile.
+    // =====================================================================
+    // *****  EDIT ME: WHICH ALLIANCE THIS FILE BOOTS INTO  *****
+    // =====================================================================
+    // true  = RED   (tags 31-37)
+    // false = BLUE  (tags 38-45)
+    //
+    // This is only the BOOT value. The alliance can also be picked on the
+    // Driver Station before START -- D-pad RIGHT flips it, and the first
+    // telemetry line shows >>> RED <<< or >>> BLUE <<<. Changing it here is
+    // only needed when a robot should come up on a particular team without
+    // anyone touching the controller.
+    //
+    // TEAM_RED_MIN..MAX and TEAM_BLUE_MIN..MAX below are the tag blocks; only
+    // change those if the field's tag layout changes.
+    private static final boolean TEAM_RED_START   = true;
+    // =====================================================================
+
     private static final int     TEAM_RED_MIN     = 31;
     private static final int     TEAM_RED_MAX     = 37;
     private static final int     TEAM_BLUE_MIN    = 38;
     private static final int     TEAM_BLUE_MAX    = 45;
-    private static final boolean TEAM_RED_START   = true;
+
+    // ---------------------------------------------------------------------
+    // Tag facing
+    // ---------------------------------------------------------------------
+    // The field tags point outward from their structures, so a tag that is
+    // presenting its FACE to the robot reads a yaw of about +/-180 deg in
+    // camera space (its own +z axis points back at the camera). A tag turned
+    // away reads near 0. "facingDeg" is therefore the distance from that
+    // face-on yaw:
+    //
+    //     facingDeg = |TAG_FACE_ON_YAW_DEG - |yaw||
+    //
+    // 0 means "pointing straight at us", 180 means "back to us". The ordering
+    // strategy prefers the smallest facingDeg, so the robot picks a tag it can
+    // actually shoot at rather than the nearest one.
+    //
+    // If the Limelight on this robot reports a face-on tag as yaw ~0 instead,
+    // set TAG_FACE_ON_YAW_DEG to 0.0 -- one number, no other change.
+    private static final double TAG_FACE_ON_YAW_DEG = 180.0;
 
     // ---------------------------------------------------------------------
     // Aim -- copied from "Limelight: Test" so the numbers match
@@ -449,6 +629,53 @@ public class apriltagtargeting extends LinearOpMode {
     private static final double FINE_MS_PER_DEG    = 12.0;
     private static final double FINE_PULSE_MAX_MS  = 70.0;
     private static final long   FINE_COOLDOWN_MS   = 100;
+
+    // ---------------------------------------------------------------------
+    // Range-based aim speed
+    // ---------------------------------------------------------------------
+    // The further away the tag is, the more of the aim's turn budget is spent
+    // closing a given bearing error, so scale the whole aim command up with
+    // range. The increase is LINEAR:
+    //
+    //     NEAR or closer   1.00x
+    //     halfway          halfway to the full boost
+    //     FAR or beyond    1 + AIM_RANGE_BOOST, and it stays there
+    //
+    // AIM_RANGE_BOOST is a FRACTION: 0.50 means +50%, 0.60 means +60%. So with
+    // NEAR 2.4, FAR 3.8, BOOST 0.60 the scale climbs 1.00 -> 1.60 across
+    // 2.4 m -> 3.8 m and then holds 1.60x.
+    //
+    // The range comes from the live Limelight pose and is measured every frame,
+    // armed or not, so the scale is already correct the instant RB is pressed.
+    // A tag with no pose solve (negative range) gets the normal 1.0x.
+    private static final double AIM_RANGE_NEAR_M = 2.5;   // boost starts here
+    private static final double AIM_RANGE_FAR_M  = 4.2;   // boost is full here
+    private static final double AIM_RANGE_BOOST  = 0.15;  // 0.20 = +20%
+
+    // ---------------------------------------------------------------------
+    // Camera mount yaw
+    // ---------------------------------------------------------------------
+    // The Limelight is bolted to the robot, and it is almost never pointing
+    // exactly along the chassis centreline. If the camera is twisted RIGHT on
+    // its mount, then a tag that is dead ahead of the ROBOT sits to the LEFT
+    // of the camera's crosshair, so the aim settles with the robot turned LEFT
+    // of the tag. That is a property of the mount, not of the alliance: it
+    // biases every tag the same way, red and blue alike.
+    //
+    // CAMERA_MOUNT_YAW_DEG cancels exactly that. It is the camera's yaw
+    // relative to the chassis, in the same "positive = clockwise / to the
+    // right" sense as txnc, and it is added to the camera error:
+    //
+    //     settles too far LEFT  -> camera twisted RIGHT -> POSITIVE value
+    //     settles too far RIGHT -> camera twisted LEFT  -> NEGATIVE value
+    //
+    // Positive therefore makes the robot settle further RIGHT (clockwise) of
+    // the tag, negative further LEFT. Dial it in with gamepad2 D-pad left /
+    // right (AIM_TRIM_STEP_DEG per press), watch the "cam" readout on the Aim
+    // line, then copy the number here so it survives a reboot.
+    private static final double CAMERA_MOUNT_YAW_DEG = 0.0;
+    private static final double AIM_TRIM_STEP_DEG    = 0.5;
+    private static final double AIM_TRIM_LIMIT_DEG   = 45.0;
 
     // ---------------------------------------------------------------------
     // Turning toward the tag -- the drivetrain half
@@ -519,11 +746,12 @@ public class apriltagtargeting extends LinearOpMode {
     private String      limelightSource = "";
     private int         pipeline        = START_PIPELINE;
 
-    // The live ID gate. Starts at the constant above and is changed by the
-    // bumpers. -1 means "any tag".
+    // The live ID gate. Starts at the constant above and is changed by Back /
+    // Start. -1 means "any tag".
     private int         idGate          = TARGET_ID_GATE;
 
-    // The live alliance. D-pad right flips it; TEAM_RED_START is the boot value.
+    // The live alliance. D-pad right flips it, at INIT or during the match;
+    // TEAM_RED_START is only the boot value.
     private boolean     teamRed         = TEAM_RED_START;
 
     private LLStatus cachedStatus;
@@ -534,6 +762,14 @@ public class apriltagtargeting extends LinearOpMode {
     // Last non-empty frame, reused briefly so the display does not flicker.
     private List<LLTarget> heldTargets;
     private long           heldMs;
+    // True when the current frame itself contained a target. A held list is
+    // for the screen only; the aim never rotates toward a remembered tag.
+    private boolean        targetLive;
+
+    // Sticky pick: the tag ID currently locked, and when it was last seen in a
+    // live frame. -1 means nothing is locked.
+    private int            stickyId = -1;
+    private long           stickySeenMs;
 
     // Aim predictor state.
     private boolean aimRateValid;
@@ -546,6 +782,12 @@ public class apriltagtargeting extends LinearOpMode {
     // Values from the most recent aimTurn() call, kept for telemetry.
     private double  aimError;
     private double  aimPredicted;
+    // Live range-based multiplier on the aim command. 1.0 = no change; up to
+    // 1 + AIM_RANGE_BOOST at far range. Refreshed every loop from the frame.
+    private double  aimRangeScale = 1.0;
+    // Live camera mount yaw, degrees. Starts at the constant above and is
+    // nudged with gamepad2 D-pad left / right.
+    private double  cameraMountYawDeg = CAMERA_MOUNT_YAW_DEG;
 
     // Only used by STRATEGY C. Harmless when that block is deleted.
     private final Random random = new Random();
@@ -557,6 +799,7 @@ public class apriltagtargeting extends LinearOpMode {
     private DcMotor rightFront;
     private DcMotor rightRear;
     private boolean driveReady;
+    private boolean driveBoundByElimination;   // names were guessed; verify
     private String  driveError = "";
 
     // Turning is armed by Y, never at START, so the robot cannot move before
@@ -570,13 +813,14 @@ public class apriltagtargeting extends LinearOpMode {
     // the sticks can be read in that fixed frame.
     private IMU     imu;
     private boolean imuReady;
+    private boolean lastImuReadOk;        // did the last imuYawDeg() read succeed?
     private String  imuError = "";
     private double  gridYawZeroDeg;
     private boolean gridReady;
 
     // Heading the robot held while it was NOT aiming, refreshed every loop.
     // Arming anchors the grid to this, so the reference is the heading from
-    // before Y was pressed rather than a sample taken after it.
+    // before RB was pressed rather than a sample taken after it.
     private double  lastDisarmedHeadingDeg;
     private boolean lastHeadingValid;
 
@@ -592,27 +836,60 @@ public class apriltagtargeting extends LinearOpMode {
 
     // The turn value handed to the mixer this frame, for telemetry.
     private double  driveYawCmd;
+    // The translation actually handed to the mixer, AFTER the grid frame has
+    // been applied. Telemetry only: lets "the robot will not move" be split
+    // into "the command is zero" (code) vs "the command is fine" (hardware).
+    private double  driveAxialCmd;
+    private double  driveLateralCmd;
+    // The four wheel powers as they were last written. This is the end of the
+    // chain: if these are not zero and the robot is still, nothing above this
+    // line is at fault.
+    private double  wheelFl, wheelFr, wheelBl, wheelBr;
+
+    // True when the camera / aim half of the loop threw. The aim is then
+    // abandoned for that frame so the right stick can rotate the robot: a
+    // camera fault must never leave the driver with a robot that can neither
+    // translate nor turn.
+    private boolean aimFault;
+    // First exception seen in the running loop, and how many times the loop
+    // has caught one. Shown on the Driver Station so a fault is never silent.
+    private String  faultText = "";
+    private int     faultCount;
+    // Throttles the drive re-init retry while !driveReady.
+    private long    lastDriveRetryMs;
 
     // Every configured DcMotor that is NOT one of the four drive motors,
     // resolved once at INIT. Pure discovery: nothing here is powered.
     private String  auxMotorSummary = "?";
 
-    // Shooter test. Any of these can be null on a robot without the mechanism;
-    // every write is null-checked.
-    private DcMotor intakeMotor;
-    private DcMotor shooterMotor;
-    private DcMotor feedMotor;
-    private boolean intakeOn;
-    private boolean prevIntakeTrigger;
-    private ShootState shootState = ShootState.IDLE;
-    private long    spinUpMs;
-    private double  shooterRpm;
-    private long    lastRpmMs;
-    private int     lastRpmPos;
+    // Shooter mechanism. Any of these can be null on a robot without the
+    // mechanism; every write is null-checked.
+    private DcMotor  intakeMotor;
+    private DcMotorEx shooterMotor;      // velocity PID lives on DcMotorEx
+    private DcMotor  feedMotor;
+    private CRServo  intakeServoL;
+    private CRServo  intakeServoR;
+    private Servo    blocker;
 
-    private boolean prevDpadUp, prevDpadDown, prevDpadLeft, prevDpadRight, prevA, prevB, prevX, prevY;
-    // Bumper edge detection, used to step the ID gate.
-    private boolean prevLeftBumper, prevRightBumper;
+    // Manual switch states, exactly like pidShooter: X/A drive the flywheel,
+    // Y/B the floor intake, LB the feed wheel. RB aims (handled below).
+    private boolean  shooterOn;
+    private boolean  intakeOn;
+    private boolean  feedOn;
+    private boolean  blockerOpen;
+    private double   blockerCmd = Double.NaN;   // last position written
+    private boolean  prevArmTrigger;            // RB edge, previous loop
+    private double   shooterRpm;
+    private double   shooterTicks;       // measured ticks per second
+
+    private boolean prevDpadUp, prevDpadDown, prevDpadLeft, prevDpadRight;
+    private boolean prevA, prevB, prevX, prevY;
+    private boolean prevLeftBumper;
+    // ID gate lives on Back / Start: LB is the feed wheel and RB now aims.
+    private boolean prevBack, prevStart;
+    // Debug helpers on the optional second controller.
+    private boolean prevPad2X, prevPad2Y, prevPad2B;
+    private boolean prevPad2DpadLeft, prevPad2DpadRight;
 
     // ---------------------------------------------------------------------
     // OpMode
@@ -626,12 +903,38 @@ public class apriltagtargeting extends LinearOpMode {
         initShooter();
         initImu();
 
+        // Say the starting alliance once in the log too, so the match log
+        // records which team this run was configured for.
+        System.out.println(String.format(
+                "[Target] ALLIANCE %s  (tags %d-%d)  -- D-pad RIGHT at INIT to change",
+                teamName(), teamMin(), teamMax()));
+
         // Live values while sitting at INIT, so the pipeline can be checked
-        // before START.
+        // before START -- and D-pad right picks the alliance here, before the
+        // match, with the choice carried into the run. NOTHING in here can
+        // kill the OpMode before START.
         while (!isStarted() && !isStopRequested()) {
-            LLResult raw = poll();
-            show(raw, null, null, 0.0, 0.0);
-            telemetry.update();
+            LLResult raw = null;
+            try {
+                raw = poll();
+            } catch (RuntimeException e) {
+                recordFault(e);
+            }
+            try {
+                handleInitSelection();
+            } catch (RuntimeException e) {
+                recordFault(e);
+            }
+            try {
+                show(raw, null, null, 0.0, 0.0);
+            } catch (RuntimeException e) {
+                recordFault(e);
+            }
+            try {
+                telemetry.update();
+            } catch (RuntimeException ignored) {
+                // screen trouble; keep INIT alive
+            }
             sleep(50);
         }
 
@@ -639,55 +942,149 @@ public class apriltagtargeting extends LinearOpMode {
         try {
             while (opModeIsActive()) {
                 long now = System.currentTimeMillis();
-                LLResult raw = poll();
-                // The gate is applied to the RAW frame, so the bumper cycle
-                // below always sees every tag that is actually in view.
-                handleButtons(raw);
 
-                // The shooter test is independent of the camera, so it runs
-                // even when the Limelight is down.
-                updateShooter(now);
-
-                List<LLTarget> targets = buildTargets(raw, idGate, teamMin(), teamMax());
-                if (!targets.isEmpty()) {
-                    heldTargets = targets;
-                    heldMs = now;
-                } else if (heldTargets != null && now - heldMs <= HOLD_LAST_MS) {
-                    targets = heldTargets;
-                } else {
-                    heldTargets = null;
+                // ---- 1. drive-critical controls, before anything else ------
+                // Arming (RB), the live yaw-sign flip and the alliance switch
+                // live here, on their own, because the drivetrain depends on
+                // them. Nothing below can skip them.
+                try {
+                    handleDriveControls();
+                } catch (RuntimeException e) {
+                    recordFault(e);
                 }
 
-                // The strategy decides the order; the first entry is the pick.
-                orderTargets(targets);
-                LLTarget chosen = targets.isEmpty() ? null : targets.get(0);
-
-                // Sticks first: the aim's power cap depends on whether the
-                // robot is parked, and that has to be known before aimTurn().
-                readSticks(now);
-
-                // The aim is always computed when there is a target, even
-                // disarmed, so the Aim line keeps showing live numbers.
+                // ---- 2. camera + aim + mechanism ---------------------------
+                // Wrapped. If the Limelight, the tag maths or the shooter
+                // throws, the reason is kept for the screen, the aim is
+                // dropped for this frame, and step 3 still runs. A camera
+                // fault must never leave the robot unable to drive.
+                LLResult raw = null;
+                List<LLTarget> targets = new ArrayList<>();
+                LLTarget chosen = null;
                 double turn = 0.0;
-                if (chosen != null) {
-                    turn = aimTurn(chosen, now);
-                } else {
-                    // No target: forget the learned rate so the next acquire
-                    // starts from rest instead of inheriting a stale lead.
-                    aimRateValid = false;
-                    pulseUntilMs = 0;
-                }
+                boolean faulted = false;
+                boolean sticksRead = false;
+                try {
+                    // Sticks first, before anything else can throw, and before
+                    // the aim reads idleBoost/stickMag. Can't throw; if it
+                    // ever did, step 3 reads them again.
+                    readSticks(now);
+                    sticksRead = true;
 
-                // Only now does anything reach a motor.
-                driveStep(turn);
+                    raw = poll();
+                    // The gate is applied to the RAW frame, so the bumper
+                    // cycle below always sees every tag that is actually in
+                    // view.
+                    handleButtons(raw);
+
+                    // The mechanism is independent of the camera, so it runs
+                    // even when the Limelight is down.
+                    updateShooter(now);
+
+                    targets = buildTargets(raw, idGate, teamMin(), teamMax());
+
+                    // "Live" means this frame actually contained a target. A
+                    // held list is kept for the screen only: aiming at a
+                    // remembered tag is how a robot ends up spinning after the
+                    // tag has gone.
+                    boolean live = !targets.isEmpty();
+                    targetLive = live;
+
+                    if (live) {
+                        heldTargets = targets;
+                        heldMs = now;
+                    } else if (heldTargets != null && now - heldMs <= HOLD_LAST_MS) {
+                        targets = heldTargets;
+                    } else {
+                        heldTargets = null;
+                    }
+
+                    // The strategy decides the order; the first entry is the
+                    // pick. Then the sticky rule keeps the ID already locked
+                    // in front, as long as that ID is still in the live frame.
+                    orderTargets(targets);
+                    applyStickyPick(targets, live, now);
+                    chosen = targets.isEmpty() ? null : targets.get(0);
+
+                    // Range-based aim speed, refreshed from the live pose
+                    // every loop -- armed or not -- so the boost is already
+                    // correct the moment RB is pressed. A remembered (held)
+                    // target was not seen this frame, so it does not feed the
+                    // range: fall back to 1.0.
+                    aimRangeScale = (live && chosen != null)
+                            ? rangeSpeedScale(chosen.rangeM)
+                            : 1.0;
+                    if (!Double.isFinite(aimRangeScale)) {
+                        aimRangeScale = 1.0;   // boost can never poison aim
+                    }
+
+                    // The aim is always computed when there is a LIVE target,
+                    // even disarmed, so the Aim line keeps showing live
+                    // numbers. With no target the turn command is exactly
+                    // zero, so the robot stops rotating instead of chasing a
+                    // tag that is no longer there.
+                    if (live && chosen != null) {
+                        turn = aimTurn(chosen, now);
+                    } else {
+                        // No target: forget the learned rate so the next
+                        // acquire starts from rest instead of inheriting a
+                        // stale lead, and drop any half-finished fine pulse.
+                        aimRateValid = false;
+                        pulseUntilMs = 0;
+                    }
+                } catch (RuntimeException e) {
+                    // Keep driving. The aim is abandoned so the right stick
+                    // can turn the robot, and the reason is shown on screen
+                    // instead of the robot just sitting there.
+                    recordFault(e);
+                    faulted = true;
+                    raw = null;
+                    targets = new ArrayList<>();
+                    chosen = null;
+                    turn = 0.0;
+                }
+                aimFault = faulted;
+
+                // ---- 3. drive, unconditionally -----------------------------
+                // Sticks are read here, AFTER the arm button has been handled,
+                // and driveStep() is called no matter what happened above.
+                // This is the promise of the whole mode: the left stick always
+                // reaches the wheels, in the grid frame when armed.
+                try {
+                    if (!driveReady) {
+                        retryDrive();       // self-heal a failed INIT lookup
+                    }
+                    if (!sticksRead) {
+                        readSticks(now);    // never drive on a stale stick
+                    }
+                    driveStep(turn);
+                } catch (RuntimeException e) {
+                    // A failed write may have left some wheels driving; stop
+                    // them. Stopping can itself fail on the faulted hub, but
+                    // it must not mask the original problem.
+                    driveError = "drive fault: " + describe(e);
+                    System.out.println("[Target] " + driveError);
+                    recordFault(e);
+                    try {
+                        stopDrive();
+                    } catch (RuntimeException stopFailed) {
+                        System.out.println("[Target] stopDrive failed: "
+                                + describe(stopFailed));
+                    }
+                }
 
                 // The screen is the slow part; the motors are not. Refresh it
-                // at 25 Hz and let the control loop keep its own pace.
+                // at 25 Hz and let the control loop keep its own pace. A
+                // telemetry fault must not take the drivetrain down with it.
                 if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
                     lastTelemetryMs = now;
-                    show(raw, targets, chosen, turn, driveYawCmd);
-                    log(raw, targets, chosen, turn, driveYawCmd, now);
-                    telemetry.update();
+                    try {
+                        show(raw, targets, chosen, turn, driveYawCmd);
+                        log(raw, targets, chosen, turn, driveYawCmd, now);
+                        telemetry.update();
+                    } catch (RuntimeException e) {
+                        recordFault(e);
+                    }
                 }
 
                 // Yield so the Limelight poll thread and the IMU keep their
@@ -695,9 +1092,17 @@ public class apriltagtargeting extends LinearOpMode {
                 sleep(LOOP_SLEEP_MS);
             }
         } finally {
-            stopDrive();
-            stopShooter();
-            stopLimelight();
+            // Shutdown, in the safest order, each step independent: nothing
+            // that fails on the way out may skip stopping something else.
+            try {
+                stopShooter();      // stop mechanisms first
+            } catch (RuntimeException ignored) { }
+            try {
+                stopDrive();        // stop the wheels
+            } catch (RuntimeException ignored) { }
+            try {
+                stopLimelight();    // release the camera last
+            } catch (RuntimeException ignored) { }
         }
     }
 
@@ -847,6 +1252,17 @@ public class apriltagtargeting extends LinearOpMode {
         rightFront = findMotor(RIGHT_FRONT_NAMES);
         rightRear  = findMotor(RIGHT_REAR_NAMES);
 
+        // Last resort: NONE of the known names matched at all. If, after
+        // removing anything whose name says it is not a drive wheel (intake,
+        // shooter, feed, ...), EXACTLY four motors remain in the
+        // configuration, bind them to the four wheels. Order can only be a
+        // guess, so it is printed and shown; at least the robot can move, and
+        // then the wheels can be renamed in the config.
+        if (leftFront == null && leftRear == null
+                && rightFront == null && rightRear == null) {
+            bindDriveByElimination();
+        }
+
         if (leftFront == null || leftRear == null
                 || rightFront == null || rightRear == null) {
             driveReady = false;
@@ -868,17 +1284,185 @@ public class apriltagtargeting extends LinearOpMode {
         rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         rightRear.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
+        // DUTY-CYCLE driving, explicitly. If anything earlier left a port in
+        // RUN_USING_ENCODER or STOP_AND_RESET_ENCODER, setPower would mean
+        // velocity or nothing. Zero power first, because a mode change
+        // re-applies the previously commanded power.
+        DcMotor[] wheels = { leftFront, leftRear, rightFront, rightRear };
+        for (DcMotor wheel : wheels) {
+            wheel.setPower(0.0);
+            wheel.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        }
+
         stopDrive();
         driveReady = true;
+    }
+
+    /**
+     * Binds the four wheels by elimination when no known name matched.
+     * Conservative on purpose: it only fires when NOTHING else did, and only
+     * when exactly four motors in the configuration are not otherwise named
+     * for a non-drive job. The wheel-to-name order is only a guess (alphabetic
+     * here) and is printed loudly for verification.
+     */
+    private void bindDriveByElimination() {
+        List<String> pool = new ArrayList<>();
+        try {
+            SortedSet<String> all = hardwareMap.getAllNames(DcMotor.class);
+            if (all != null) {
+                pool.addAll(all);
+            }
+        } catch (RuntimeException ignored) {
+            return;
+        }
+
+        List<String> remaining = new ArrayList<>();
+        for (String name : pool) {
+            if (name == null) {
+                continue;
+            }
+            if (nameMatchesAny(name, INTAKE_NAMES)
+                    || nameMatchesAny(name, SHOOTER_NAMES)
+                    || nameMatchesAny(name, FEED_NAMES)
+                    || nameMatchesAny(name, INTAKE_L_NAMES)     // servo names will not match; harmless
+                    || nameMatchesAny(name, new String[] {
+                            "intakeMotor", "shooterMotor", "feedMotor",
+                            "flywheel", "shooterWheel", "launcher" })) {
+                continue;               // named as a non-drive job; leave it out
+            }
+            remaining.add(name);
+        }
+
+        if (remaining.size() != 4) {
+            return;
+        }
+
+        leftFront  = tryMotor(remaining.get(0));
+        leftRear   = tryMotor(remaining.get(1));
+        rightFront = tryMotor(remaining.get(2));
+        rightRear  = tryMotor(remaining.get(3));
+        driveBoundByElimination = true;
+
+        System.out.println("[Target] DRIVE BOUND BY ELIMINATION (order is a GUESS, verify):"
+                + " leftFront=" + remaining.get(0)
+                + " leftRear=" + remaining.get(1)
+                + " rightFront=" + remaining.get(2)
+                + " rightRear=" + remaining.get(3));
+    }
+
+    private static boolean nameMatchesAny(String name, String[] candidates) {
+        for (String candidate : candidates) {
+            if (nameMatches(name, candidate)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** First name in the list that exists in the configuration, or null. */
     private DcMotor findMotor(String[] names) {
         for (String name : names) {
+            DcMotor motor = tryMotor(name);
+            if (motor != null) {
+                return motor;
+            }
+        }
+        // Second pass, loose match. A configuration can spell the same name
+        // with different capitals ("LeftFront"), extra separators
+        // ("left_front", "left-front"), or padded spaces, and the strict
+        // lookup above would then miss it and leave the drivetrain unbuilt --
+        // which reads on the field as "the robot will not move at all".
+        try {
+            SortedSet<String> all = hardwareMap.getAllNames(DcMotor.class);
+            if (all != null) {
+                for (String configured : all) {
+                    for (String name : names) {
+                        if (nameMatches(configured, name)) {
+                            DcMotor motor = tryMotor(configured);
+                            if (motor != null) {
+                                return motor;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // The map is unreadable; the strict pass is all we have.
+        }
+        return null;
+    }
+
+    /**
+     * Loose name match: case, separators ("_", "-", space, ".") and nothing
+     * else are ignored. "Left_Front", "left-front" and "leftFront" are the
+     * same device.
+     */
+    private static boolean nameMatches(String a, String b) {
+        return normalizedName(a).equals(normalizedName(b));
+    }
+
+    private static String normalizedName(String name) {
+        if (name == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char c = Character.toLowerCase(name.charAt(i));
+            if (Character.isLetterOrDigit(c)) {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private DcMotor tryMotor(String name) {
+        try {
+            return hardwareMap.tryGet(DcMotor.class, name);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Same as findMotor, but as a DcMotorEx so the SDK velocity control is
+     * available. A Lynx motor is always a DcMotorEx underneath.
+     */
+    private DcMotorEx findMotorEx(String[] names) {
+        for (String name : names) {
             try {
-                DcMotor motor = hardwareMap.tryGet(DcMotor.class, name);
+                DcMotorEx motor = hardwareMap.tryGet(DcMotorEx.class, name);
                 if (motor != null) {
                     return motor;
+                }
+            } catch (RuntimeException ignored) {
+                // Wrong type or not present; try the next name.
+            }
+        }
+        return null;
+    }
+
+    /** First name in the list that resolves to a CRServo, or null. */
+    private CRServo findCRServo(String[] names) {
+        for (String name : names) {
+            try {
+                CRServo servo = hardwareMap.tryGet(CRServo.class, name);
+                if (servo != null) {
+                    return servo;
+                }
+            } catch (RuntimeException ignored) {
+                // Wrong type or not present; try the next name.
+            }
+        }
+        return null;
+    }
+
+    /** First name in the list that resolves to a Servo, or null. */
+    private Servo findServo(String[] names) {
+        for (String name : names) {
+            try {
+                Servo servo = hardwareMap.tryGet(Servo.class, name);
+                if (servo != null) {
+                    return servo;
                 }
             } catch (RuntimeException ignored) {
                 // Wrong type or not present; try the next name.
@@ -986,36 +1570,35 @@ public class apriltagtargeting extends LinearOpMode {
     }
 
     // ---------------------------------------------------------------------
-    // Shooter test
+    // Shooter mechanism
     // ---------------------------------------------------------------------
     //
-    // A deliberately small state machine, meant for tuning:
+    // Manual switches, mirroring the match OpMode pidShooter:
     //
-    //   IDLE     everything off
-    //   SPIN_UP  flywheel at SHOOTER_POWER, feed still off. This is the 0.8 s
-    //            that lets the shooter reach speed before a ball arrives.
-    //   FEEDING  flywheel still at power, feed wheel at FEED_POWER.
+    //   X   flywheel on (SHOOTER_TARGET_TICKS)     A   flywheel off
+    //   Y   floor intake on                        B   floor intake off
+    //   LB  feed wheel toggle
     //
-    // RT is HELD: releasing it at any point drops straight back to IDLE. LT is
-    // a toggle for the floor intake and is completely independent.
-
-    /** Which part of the shoot sequence is running. */
-    private enum ShootState {
-        IDLE,
-        SPIN_UP,
-        FEEDING
-    }
+    // The blocker servo is no longer driven (it is parked closed at init), and
+    // RB is the aim button, not a mechanism button.
+    //
+    // Each switch is an edge, so holding a button does not re-trigger it, and
+    // the level states are re-applied every loop. Nothing is automatic: this is
+    // the same sequence the drivers already know.
 
     /**
-     * Finds the three shooter motors by candidate name and parks them.
+     * Finds the shooter mechanism by candidate name and parks it.
      *
-     * <p>A missing motor is not fatal: the line on screen says which ones were
-     * found, and the state machine simply writes nothing to the missing ones.
+     * <p>A missing device is not fatal: the line on screen says which ones were
+     * found, and every write is null-checked.
      */
     private void initShooter() {
         intakeMotor  = findMotor(INTAKE_NAMES);
-        shooterMotor = findMotor(SHOOTER_NAMES);
+        shooterMotor = findMotorEx(SHOOTER_NAMES);
         feedMotor    = findMotor(FEED_NAMES);
+        intakeServoL = findCRServo(INTAKE_L_NAMES);
+        intakeServoR = findCRServo(INTAKE_R_NAMES);
+        blocker      = findServo(BLOCKER_NAMES);
 
         // Directions. If one of these runs the wrong way, flip its line.
         if (intakeMotor != null) {
@@ -1025,95 +1608,102 @@ public class apriltagtargeting extends LinearOpMode {
         }
         if (shooterMotor != null) {
             shooterMotor.setDirection(DcMotorSimple.Direction.FORWARD);
-            // FLOAT, not BRAKE: a flywheel should coast down rather than be
-            // stopped hard every time the button is released.
-            shooterMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
-            shooterMotor.setPower(0.0);
+            // BRAKE, exactly as pidShooter: stopping the flywheel is meant to
+            // stop it. Flip to FLOAT here if you would rather it coasted.
+            shooterMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            // Exactly the proven pidShooter setup: encoder mode + velocity
+            // PIDF, so setVelocity() below is a speed, not a power.
+            shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            shooterMotor.setVelocityPIDFCoefficients(
+                    SHOOTER_PID_P, SHOOTER_PID_I, SHOOTER_PID_D, SHOOTER_PID_F);
+            shooterMotor.setVelocity(0.0);
         }
         if (feedMotor != null) {
             feedMotor.setDirection(DcMotorSimple.Direction.FORWARD);
             feedMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
             feedMotor.setPower(0.0);
         }
+        setPower(intakeServoL, 0.0);
+        setPower(intakeServoR, 0.0);
 
-        lastRpmMs = 0;
+        if (blocker != null) {
+            blocker.setDirection(Servo.Direction.REVERSE);
+            blocker.setPosition(BLOCKER_CLOSED);
+        }
+        blockerOpen = false;
+        blockerCmd = BLOCKER_CLOSED;
+
+        shooterOn = false;
+        feedOn = false;
         shooterRpm = 0.0;
-        shootState = ShootState.IDLE;
+        shooterTicks = 0.0;
         System.out.println(String.format(
-                "[Target] shooter: intake=%s shooter=%s feed=%s",
-                nameOf(intakeMotor), nameOf(shooterMotor), nameOf(feedMotor)));
+                "[Target] shooter: intake=%s shooter=%s feed=%s "
+                        + "servos=%s/%s blocker=%s",
+                nameOf(intakeMotor), nameOf(shooterMotor), nameOf(feedMotor),
+                nameOf(intakeServoL), nameOf(intakeServoR),
+                blocker == null ? "missing" : blocker.getDeviceName()));
     }
 
     private static String nameOf(DcMotor motor) {
         return motor == null ? "missing" : motor.getDeviceName();
     }
 
-    /**
-     * One step of the shooter test. Called every control loop, not on a button
-     * edge, so the SPIN_UP -> FEEDING transition happens on its own.
-     */
-    private void updateShooter(long now) {
-        // --- intake: LT toggles ----------------------------------------
-        boolean intakePressed = gamepad1.left_trigger > TRIGGER_THRESHOLD;
-        if (intakePressed && !prevIntakeTrigger) {
-            intakeOn = !intakeOn;
-            System.out.println("[Target] intake " + (intakeOn ? "ON" : "OFF"));
-        }
-        prevIntakeTrigger = intakePressed;
-        setPower(intakeMotor, intakeOn ? INTAKE_POWER : 0.0);
-
-        // --- shooter: RT held ------------------------------------------
-        boolean held = gamepad1.right_trigger > TRIGGER_THRESHOLD;
-
-        if (!held) {
-            if (shootState != ShootState.IDLE) {
-                shootState = ShootState.IDLE;
-                System.out.println("[Target] shooter released");
-            }
-        } else if (shootState == ShootState.IDLE) {
-            shootState = ShootState.SPIN_UP;
-            spinUpMs = now;
-            System.out.println("[Target] shooter spin-up");
-        } else if (shootState == ShootState.SPIN_UP
-                && now - spinUpMs >= SHOOTER_SPINUP_MS) {
-            shootState = ShootState.FEEDING;
-            System.out.println("[Target] shooter feeding");
-        }
-
-        setPower(shooterMotor, shootState == ShootState.IDLE ? 0.0 : SHOOTER_POWER);
-        setPower(feedMotor, shootState == ShootState.FEEDING ? FEED_POWER : 0.0);
-
-        updateShooterRpm(now);
+    private static String nameOf(CRServo servo) {
+        return servo == null ? "missing" : servo.getDeviceName();
     }
 
     /**
-     * RPM from the shooter's encoder, smoothed. The encoder keeps counting in
-     * RUN_WITHOUT_ENCODER, so nothing has to change mode. A robot whose
-     * shooter encoder is not wired simply reads 0.
+     * Makes the hardware match the switch states.
+     *
+     * <p>The buttons themselves are edge-detected in handleButtons(), which
+     * runs even when the camera is down. This method only writes, every loop,
+     * so a device that missed a command is corrected on the next one.
      */
-    private void updateShooterRpm(long now) {
+    private void updateShooter(long now) {
+        // Flywheel: a velocity target while on, zero while off.
+        if (shooterMotor != null) {
+            shooterMotor.setVelocity(shooterOn ? SHOOTER_TARGET_TICKS : 0.0);
+        }
+
+        // Floor intake and its two CR servos, same signs as pidShooter.
+        setPower(intakeMotor, intakeOn ? INTAKE_POWER : 0.0);
+        setPower(intakeServoL, intakeOn ? 1.0 : 0.0);
+        setPower(intakeServoR, intakeOn ? -1.0 : 0.0);
+
+        // Feed wheel: half power while toggled on.
+        setPower(feedMotor, feedOn ? FEED_POWER : 0.0);
+
+        // Blocker: only written when the commanded position actually changes.
+        // A servo write is a USB round trip, not a free variable.
+        double blockerPos = blockerOpen ? BLOCKER_OPEN : BLOCKER_CLOSED;
+        if (blocker != null && blockerPos != blockerCmd) {
+            blocker.setPosition(blockerPos);
+            blockerCmd = blockerPos;
+        }
+
+        updateShooterSpeed();
+    }
+
+    /**
+     * Reads the flywheel speed straight from the motor controller.
+     *
+     * <p>getVelocity() is already ticks per second and already smoothed by the
+     * controller, so there is no sampling window to manage here. RPM is only
+     * for the screen.
+     */
+    private void updateShooterSpeed() {
         if (shooterMotor == null) {
+            shooterTicks = 0.0;
             shooterRpm = 0.0;
             return;
         }
         try {
-            int pos = shooterMotor.getCurrentPosition();
-            if (lastRpmMs == 0) {
-                lastRpmMs = now;
-                lastRpmPos = pos;
-                return;
-            }
-            long dt = now - lastRpmMs;
-            if (dt < RPM_SAMPLE_MS) {
-                return;
-            }
-            double revs = (pos - lastRpmPos)
+            shooterTicks = Math.abs(shooterMotor.getVelocity());
+            shooterRpm = shooterTicks * 60.0
                     / (SHOOTER_COUNTS_PER_REV * SHOOTER_GEAR_RATIO);
-            double rpm = revs * 60000.0 / dt;
-            shooterRpm = RPM_ALPHA * rpm + (1.0 - RPM_ALPHA) * shooterRpm;
-            lastRpmPos = pos;
-            lastRpmMs = now;
         } catch (RuntimeException e) {
+            shooterTicks = 0.0;
             shooterRpm = 0.0;
         }
     }
@@ -1122,8 +1712,18 @@ public class apriltagtargeting extends LinearOpMode {
         setPower(intakeMotor, 0.0);
         setPower(shooterMotor, 0.0);
         setPower(feedMotor, 0.0);
+        setPower(intakeServoL, 0.0);
+        setPower(intakeServoR, 0.0);
+        if (blocker != null) {
+            blocker.setPosition(BLOCKER_CLOSED);
+        }
+        shooterOn = false;
         intakeOn = false;
-        shootState = ShootState.IDLE;
+        feedOn = false;
+        blockerOpen = false;
+        blockerCmd = BLOCKER_CLOSED;
+        shooterTicks = 0.0;
+        shooterRpm = 0.0;
     }
 
     private static void setPower(DcMotor motor, double power) {
@@ -1132,22 +1732,29 @@ public class apriltagtargeting extends LinearOpMode {
         }
     }
 
+    private static void setPower(CRServo servo, double power) {
+        if (servo != null) {
+            servo.setPower(power);
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Driving
     // ---------------------------------------------------------------------
     //
-    // Two personalities, selected by Y:
+    // Two personalities, selected by RB (hold to arm):
     //
     //   DISARMED  ordinary mecanum driving. The left stick translates in the
     //             robot's own frame and the right stick rotates. This is the
     //             "normal driving" mode, and it is where the OpMode starts.
     //
     //   ARMED     aim + grid. The left stick still translates, but in a FIXED
-    //             field frame captured the instant Y was pressed, so the
+    //             field frame captured the instant RB was pressed, so the
     //             robot's heading stops mattering to the sticks: push forward
     //             and it drives the same compass direction no matter which way
-    //             the chassis is facing. The right stick is ignored; the
-    //             AprilTag aim owns rotation instead.
+    //             the chassis is facing. While a tag is in view the AprilTag
+    //             aim owns rotation; with no tag in view the right stick
+    //             rotates again, so the driver can turn to find one.
     //
     // Either way the stick DIRECTION is snapped onto the nearest of the eight
     // 45 deg spokes when it is within SNAP_WINDOW_DEG. That is what turns a
@@ -1189,9 +1796,14 @@ public class apriltagtargeting extends LinearOpMode {
         // Remember where the robot points while it is NOT aiming. Arming then
         // anchors the grid to this heading -- the place it was last facing --
         // instead of a sample taken after the aim has had a chance to move.
+        // A read that failed is not a real heading; keep the last good value
+        // instead of poisoning the grid anchor.
         if (!turnEnabled && imuReady) {
-            lastDisarmedHeadingDeg = imuYawDeg();
-            lastHeadingValid = true;
+            double h = imuYawDeg();
+            if (lastImuReadOk && Double.isFinite(h)) {
+                lastDisarmedHeadingDeg = h;
+                lastHeadingValid = true;
+            }
         }
     }
 
@@ -1233,14 +1845,20 @@ public class apriltagtargeting extends LinearOpMode {
      *
      * <p>This is the ONLY place the drive motors are written during normal
      * running, so "why did it move?" always has one answer. Translation always
-     * comes from the sticks; rotation comes from the right stick when
-     * disarmed and from the aim when armed.
+     * comes from the sticks; rotation comes from the aim only while armed AND a
+     * tag is in the current frame. Otherwise the right stick rotates.
      *
      * @param aimTurn the aim command, positive = clockwise (0 when no target)
      */
     private void driveStep(double aimTurn) {
         if (!driveReady) {
             driveYawCmd = 0.0;
+            driveAxialCmd = 0.0;
+            driveLateralCmd = 0.0;
+            wheelFl = 0.0;
+            wheelFr = 0.0;
+            wheelBl = 0.0;
+            wheelBr = 0.0;
             return;
         }
 
@@ -1251,23 +1869,41 @@ public class apriltagtargeting extends LinearOpMode {
         // the robot's current frame, so the sticks mean compass directions.
         // h is CCW-positive, so a robot turned left by h needs the command
         // turned right by h to stay on the same compass heading.
+        //
+        // TRANSLATION IS INDEPENDENT OF THE AIM. This block is the only thing
+        // that ever changes axial/lateral, and it only ever rotates them -- the
+        // magnitude is preserved. The aim only fills in `yaw` below, so being
+        // armed, having a tag, or the aim being busy can never stop the robot
+        // from translating. If the IMU is not usable the vector is left
+        // robot-relative instead.
         if (turnEnabled && gridReady && imuReady) {
             double h = Math.toRadians(gridHeadingDeg());
-            double c = Math.cos(h);
-            double s = Math.sin(h);
-            double a = axial * c - lateral * s;
-            double l = axial * s + lateral * c;
-            axial = a;
-            lateral = l;
+            if (Double.isFinite(h)) {
+                double c = Math.cos(h);
+                double s = Math.sin(h);
+                double a = axial * c - lateral * s;
+                double l = axial * s + lateral * c;
+                axial = a;
+                lateral = l;
+            }
+        }
+
+        // A bad stick or IMU reading must never turn into NaN wheel power.
+        if (!Double.isFinite(axial)) {
+            axial = 0.0;
+        }
+        if (!Double.isFinite(lateral)) {
+            lateral = 0.0;
         }
 
         double yaw;
-        if (turnEnabled) {
-            // Aim owns rotation while armed. Translating derates it: the
-            // harder the stick is pushed, the smaller the aim's share, so the
-            // robot does not carve a curve while the driver is trying to go
-            // straight. Once the stick has been centred for IDLE_BOOST_MS the
-            // full parked cap is allowed instead.
+        if (turnEnabled && targetLive && !aimFault) {
+            // Aim owns rotation while armed AND a tag is in the current frame.
+            // Translating derates it: the harder the stick is pushed, the
+            // smaller the aim's share, so the robot does not carve a curve
+            // while the driver is trying to go straight. Once the stick has
+            // been centred for IDLE_BOOST_MS the full parked cap is allowed
+            // instead.
             double cap;
             if (idleBoost) {
                 cap = TURN_MAX_POWER_IDLE;
@@ -1275,21 +1911,36 @@ public class apriltagtargeting extends LinearOpMode {
                 double push = clamp(stickMag, 0.0, 1.0);
                 cap = TURN_MAX_POWER * (1.0 - MOVE_AIM_DERATE * push);
             }
-            yaw = clamp(aimTurn, -cap, cap);
+            // Range boost: scale the finished aim command by the same
+            // up-to-20% factor measured from the live pose this frame. Applied
+            // after the cap so a far tag genuinely turns faster; near tags are
+            // untouched at 1.0x.
+            yaw = clamp(aimTurn, -cap, cap) * aimRangeScale;
         } else {
+            // Disarmed, OR armed with no tag in the current frame: the right
+            // stick rotates. That second case is the whole point -- if the tag
+            // is not in the frame, the driver turns to find it. Nothing rotates
+            // the robot on its own.
             double raw = gamepad1.right_stick_x;
             yaw = Math.abs(raw) < STICK_DEADZONE ? 0.0 : raw;
+        }
+        if (!Double.isFinite(yaw)) {
+            yaw = 0.0;
         }
 
         if (Math.abs(axial) < 1e-4 && Math.abs(lateral) < 1e-4
                 && Math.abs(yaw) < 1e-4) {
             stopDrive();
             driveYawCmd = 0.0;
+            driveAxialCmd = 0.0;
+            driveLateralCmd = 0.0;
             return;
         }
 
         drive(axial, lateral, yaw);
         driveYawCmd = yaw;
+        driveAxialCmd = axial;
+        driveLateralCmd = lateral;
     }
 
     // ---------------------------------------------------------------------
@@ -1314,7 +1965,13 @@ public class apriltagtargeting extends LinearOpMode {
                     new RevHubOrientationOnRobot(
                             RevHubOrientationOnRobot.LogoFacingDirection.UP,
                             RevHubOrientationOnRobot.UsbFacingDirection.FORWARD)));
-            imuReady = true;
+            // Only claim the IMU is usable when it actually calibrated. An
+            // uncalibrated hub can report a frozen or non-finite yaw, and the
+            // grid frame would then rotate every translation command by a
+            // garbage heading -- which reads on the field as "the robot will
+            // not move". Treat it as unavailable and drive robot-relative
+            // instead; arming retries initImu() once.
+            imuReady = ok;
             imuError = ok ? "" : "not calibrated yet";
         } catch (RuntimeException e) {
             imu = null;
@@ -1326,22 +1983,37 @@ public class apriltagtargeting extends LinearOpMode {
     /** Current IMU yaw in degrees, CCW positive, or 0 when unavailable. */
     private double imuYawDeg() {
         if (!imuReady || imu == null) {
+            lastImuReadOk = false;
             return 0.0;
         }
         try {
-            return imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES);
+            double yaw = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES);
+            lastImuReadOk = Double.isFinite(yaw);
+            return yaw;
         } catch (RuntimeException e) {
+            lastImuReadOk = false;
             imuError = describe(e);
             return 0.0;
         }
     }
 
-    /** Heading since Y was pressed, CCW positive, wrapped to +/-180. */
+    /**
+     * Heading since RB was pressed, CCW positive, wrapped to +/-180.
+     *
+     * <p>Always returns a finite number: an IMU that has not produced a usable
+     * yaw yet must not poison the stick vector, because NaN translation would
+     * reach setPower() and the robot would appear completely dead.
+     */
     private double gridHeadingDeg() {
-        if (!gridReady) {
+        if (!gridReady || !imuReady) {
             return 0.0;
         }
-        return wrap180(imuYawDeg() - gridYawZeroDeg);
+        double zero = gridYawZeroDeg;
+        double yaw = imuYawDeg();
+        if (!Double.isFinite(zero) || !Double.isFinite(yaw)) {
+            return 0.0;
+        }
+        return wrap180(yaw - zero);
     }
 
     /** One-line description of which frame the sticks are read in. */
@@ -1386,6 +2058,14 @@ public class apriltagtargeting extends LinearOpMode {
         double bl = axial - lateral + y;
         double br = axial + lateral - y;
 
+        // Never hand a NaN/Inf to a motor. One bad component used to be enough
+        // to make all four wheels refuse to move, which looks exactly like a
+        // dead drivetrain; drop the bad wheel instead.
+        fl = finite(fl);
+        fr = finite(fr);
+        bl = finite(bl);
+        br = finite(br);
+
         double max = Math.max(Math.max(Math.abs(fl), Math.abs(fr)),
                 Math.max(Math.abs(bl), Math.abs(br)));
         if (max > 1.0) {
@@ -1399,6 +2079,16 @@ public class apriltagtargeting extends LinearOpMode {
         rightFront.setPower(fr);
         leftRear.setPower(bl);
         rightRear.setPower(br);
+
+        // Remember what the wheels were told, for the "Wheels" telemetry line.
+        wheelFl = fl;
+        wheelFr = fr;
+        wheelBl = bl;
+        wheelBr = br;
+    }
+
+    private static double finite(double value) {
+        return Double.isFinite(value) ? value : 0.0;
     }
 
     private void stopDrive() {
@@ -1414,6 +2104,10 @@ public class apriltagtargeting extends LinearOpMode {
         if (rightRear != null) {
             rightRear.setPower(0.0);
         }
+        wheelFl = 0.0;
+        wheelFr = 0.0;
+        wheelBl = 0.0;
+        wheelBr = 0.0;
     }
 
     // ---------------------------------------------------------------------
@@ -1439,7 +2133,16 @@ public class apriltagtargeting extends LinearOpMode {
         }
         long now = System.currentTimeMillis();
         if (!cachedStatusValid || now - cachedStatusMs > STATUS_REFRESH_MS) {
-            cachedStatus = limelight.getStatus();
+            try {
+                cachedStatus = limelight.getStatus();
+            } catch (RuntimeException e) {
+                // The status call is a convenience; it must never take the
+                // screen (or the robot) down. Keep whatever we last had.
+                System.out.println("[Target] status failed: " + describe(e));
+                cachedStatus = null;
+                cachedStatusValid = false;
+                return null;
+            }
             cachedStatusMs = now;
             cachedStatusValid = cachedStatus != null;
         }
@@ -1473,6 +2176,26 @@ public class apriltagtargeting extends LinearOpMode {
     /** Highest tag ID for the active alliance. */
     private int teamMax() {
         return teamRed ? TEAM_RED_MAX : TEAM_BLUE_MAX;
+    }
+
+    /**
+     * The live camera mount yaw correction, in degrees.
+     *
+     * <p>This is one number shared by every tag and both alliances: it models
+     * how far the Limelight is twisted on its bracket, not anything about the
+     * target. Positive means "camera twisted right, robot settles left, so aim
+     * further right".
+     */
+    private double cameraYawDeg() {
+        return cameraMountYawDeg;
+    }
+
+    /** Nudges the camera mount yaw and logs the new value. */
+    private void adjustAimTrim(double delta) {
+        cameraMountYawDeg = clamp(cameraMountYawDeg + delta,
+                -AIM_TRIM_LIMIT_DEG, AIM_TRIM_LIMIT_DEG);
+        System.out.println(String.format(
+                "[Target] camera mount yaw %+.1f deg", cameraMountYawDeg));
     }
 
     /** "RED" or "BLUE", for telemetry and the log. */
@@ -1509,6 +2232,7 @@ public class apriltagtargeting extends LinearOpMode {
             t.area       = tag.getTargetArea();
             t.rangeM     = tagRangeM(tag);
             t.tagYawDeg  = tagYawDeg(tag);
+            t.facingDeg  = tagFacingDeg(tag);
             t.stalenessMs = raw.getStaleness();
             out.add(t);
         }
@@ -1542,6 +2266,25 @@ public class apriltagtargeting extends LinearOpMode {
         return pose.getOrientation().getYaw(AngleUnit.DEGREES);
     }
 
+    /**
+     * How far the tag is from facing the camera: 0 = front on, 180 = back.
+     *
+     * <p>The field tags point outward, so a tag presenting its face reads a
+     * camera-space yaw of about +/-{@link #TAG_FACE_ON_YAW_DEG}. Comparing the
+     * yaw against that reference gives a clean "is this tag looking at us"
+     * number without needing the full rotation matrix.
+     *
+     * @return the facing error in degrees, or NaN without a pose
+     */
+    private static double tagFacingDeg(LLResultTypes.FiducialResult tag) {
+        double yaw = tagYawDeg(tag);
+        if (Double.isNaN(yaw)) {
+            return Double.NaN;
+        }
+        // |yaw| folds +/-180 onto 180, so the reference works either way round.
+        return Math.abs(TAG_FACE_ON_YAW_DEG - Math.abs(yaw));
+    }
+
     // ---------------------------------------------------------------------
     // ID gate helpers
     // ---------------------------------------------------------------------
@@ -1553,7 +2296,7 @@ public class apriltagtargeting extends LinearOpMode {
      * <p>This is what the bumper cycle walks. It deliberately ignores the
      * current gate: if the gate hid a tag, that tag must still be reachable by
      * pressing the bumper, otherwise a bad gate would be a dead end. The
-     * alliance filter is still applied, so the bumpers never offer the other
+     * alliance filter is still applied, so the gate never offers the other
      * team's tags.
      *
      * <p>A stale frame returns an empty list, so the cycle cannot offer IDs
@@ -1612,6 +2355,7 @@ public class apriltagtargeting extends LinearOpMode {
 
         idGate = stops.get(next);
         heldTargets = null;                     // old pick may be gated out
+        clearStickyPick();                      // the candidate set changed
         System.out.println("[Target] id gate -> "
                 + (idGate < 0 ? "any" : "#" + idGate)
                 + "  (visible " + idList(raw, teamMin(), teamMax()) + ")");
@@ -1652,23 +2396,56 @@ public class apriltagtargeting extends LinearOpMode {
     // =====================================================================
 
     // ---------------------------------------------------------------------
-    // STRATEGY A -- BY SIZE
+    // STRATEGY A -- BY TAG FACING
     // ---------------------------------------------------------------------
-    // Biggest apparent area first. Area grows as the tag gets closer, so this
-    // is effectively "nearest tag first". Use it when you want the robot to
-    // go for the tag it can see best.
+    // Front-on tag first, measured from the tag's own orientation (facingDeg,
+    // from the Limelight pose). The field tags point outward, so a tag showing
+    // its face reads ~0 deg and one turned away reads ~180 deg; see
+    // TAG_FACE_ON_YAW_DEG.
     //
-    // ta comes straight from the Limelight and is NOT normalised here, so
-    // only the ORDER matters, never the absolute number.
-    private static final String ORDER_NAME = "A - by size (largest area first)";
+    // This is the pick that matters when two same-team tags are in view: the
+    // robot should aim at the one it can actually shoot at, not simply the
+    // nearest, which may be edge-on or facing the other way.
+    //
+    // facingDeg is bucketed so two tags that are almost equally front-on do
+    // not flip the pick; near-equal facing falls through to the nearest tag,
+    // then to the one closest to the crosshair. A tag with no pose solve sorts
+    // last because it cannot be judged.
+    private static final String ORDER_NAME = "A - by tag facing (front-on first)";
+    private static final double FACING_BUCKET_DEG = 10.0;
+    private static final double DISTANCE_BUCKET_M = 0.10;
 
     private static void orderTargets(List<LLTarget> targets) {
         Collections.sort(targets, new Comparator<LLTarget>() {
             @Override
             public int compare(LLTarget a, LLTarget b) {
-                return Double.compare(b.area, a.area);   // biggest first
+                int byFacing = Integer.compare(facingBucket(a), facingBucket(b));
+                if (byFacing != 0) {
+                    return byFacing;                    // most front-on first
+                }
+                int byRange = Integer.compare(rangeBucket(a), rangeBucket(b));
+                if (byRange != 0) {
+                    return byRange;                     // then nearest
+                }
+                return Double.compare(Math.abs(a.txnc), Math.abs(b.txnc));
             }
         });
+    }
+
+    /** Facing quantised to FACING_BUCKET_DEG, or MAX_VALUE when unknown. */
+    private static int facingBucket(LLTarget t) {
+        if (Double.isNaN(t.facingDeg)) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) Math.round(t.facingDeg / FACING_BUCKET_DEG);
+    }
+
+    /** Range quantised to DISTANCE_BUCKET_M, or MAX_VALUE when unknown. */
+    private static int rangeBucket(LLTarget t) {
+        if (!Double.isFinite(t.rangeM) || t.rangeM <= 0.0) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) Math.round(t.rangeM / DISTANCE_BUCKET_M);
     }
     // ---------------------------------------------------------------------
     // END STRATEGY A
@@ -1729,8 +2506,95 @@ public class apriltagtargeting extends LinearOpMode {
     // END STRATEGY C
 
     // =====================================================================
+    // STICKY PICK -- shared by all three strategies
+    // =====================================================================
+
+    /**
+     * Keeps the robot on the tag ID it already locked onto.
+     *
+     * <p>The ordering strategy runs first and produces a fresh pick every
+     * frame. Two tags with near-equal scores, or a one-frame dropout in the 3D
+     * pose, can then swap places and twitch the aim. This method fixes that:
+     * if the ID the robot is already locked onto is still present in the LIVE
+     * frame, it is moved back to the front and the lock is renewed.
+     *
+     * <p>The lock is only renewed by a live frame. A tag that has dropped out
+     * of view gets {@link #STICKY_HOLD_MS} of grace, then the lock is released
+     * and the strategy's pick is adopted. Nothing here ever aims at a tag that
+     * is not in the current frame.
+     *
+     * @param targets ordered candidate list, modified in place
+     * @param live    true when the current frame itself contained a target
+     * @param now     current time, ms
+     */
+    private void applyStickyPick(List<LLTarget> targets, boolean live, long now) {
+        if (!live || targets.isEmpty()) {
+            // Nothing in this frame: keep the ID for a moment, but do not
+            // renew it. If it stays gone past the grace period, release it.
+            if (stickyId >= 0 && now - stickySeenMs > STICKY_HOLD_MS) {
+                stickyId = -1;
+            }
+            return;
+        }
+
+        if (stickyId >= 0) {
+            for (int i = 0; i < targets.size(); i++) {
+                if (targets.get(i).id == stickyId) {
+                    if (i > 0) {
+                        targets.add(0, targets.remove(i));
+                    }
+                    stickySeenMs = now;          // live frame renews the lock
+                    return;
+                }
+            }
+            // Locked ID is not in this frame. Give it the grace period before
+            // adopting a new pick, so a single dropped frame does not swap.
+            if (now - stickySeenMs <= STICKY_HOLD_MS) {
+                return;
+            }
+        }
+
+        // Nothing locked, or the lock expired: adopt the strategy's pick.
+        stickyId = targets.get(0).id;
+        stickySeenMs = now;
+    }
+
+    /**
+     * Drops the sticky lock. Called when the candidate set changes underneath
+     * it -- alliance switch, ID gate step, pipeline change, or the debug
+     * "drop target" button -- so an old ID cannot survive a filter change.
+     */
+    private void clearStickyPick() {
+        stickyId = -1;
+        stickySeenMs = 0L;
+    }
+
+    // =====================================================================
     // AIM
     // =====================================================================
+
+    /**
+     * Range-based aim speed multiplier: a straight (linear) increase.
+     *
+     * <p>1.0 at {@link #AIM_RANGE_NEAR_M} or closer, rising on a straight line
+     * to 1 + {@link #AIM_RANGE_BOOST} at {@link #AIM_RANGE_FAR_M}, then holding
+     * that value for anything further. A negative range (no pose solve) means
+     * "unknown", so it gets the plain 1.0.
+     *
+     * @param rangeM tag range in metres from the Limelight pose solve
+     * @return the multiplier to apply to the aim command
+     */
+    private static double rangeSpeedScale(double rangeM) {
+        if (!Double.isFinite(rangeM) || rangeM <= 0.0 || rangeM <= AIM_RANGE_NEAR_M) {
+            return 1.0;                                  // too close: no boost
+        }
+        if (rangeM >= AIM_RANGE_FAR_M) {
+            return 1.0 + AIM_RANGE_BOOST;                // full boost, held
+        }
+        double t = (rangeM - AIM_RANGE_NEAR_M)
+                / (AIM_RANGE_FAR_M - AIM_RANGE_NEAR_M);
+        return 1.0 + AIM_RANGE_BOOST * t;                // straight line
+    }
 
     /**
      * The turn command that would centre this target, in -1..1.
@@ -1746,8 +2610,22 @@ public class apriltagtargeting extends LinearOpMode {
      * pulses so a small deadband does not cost a sweep past the target.
      */
     private double aimTurn(LLTarget target, long now) {
-        double error = target.txnc;
-        aimError = error;
+        // Aim at the tag centre plus the camera mount yaw correction. That
+        // correction is constant, so it cancels out of the error-rate maths and
+        // only shifts where the robot settles, never how hard it drives there.
+        double error = target.txnc + cameraYawDeg();
+
+        // A degenerate target (no crosshair solve yet, or a NaN from the
+        // pipeline) must not reach the mixer: NaN would sail through the
+        // clamps and land in setPower(). Treat it as "no error, no turn".
+        if (Double.isNaN(error) || Double.isInfinite(error)) {
+            aimError = 0.0;
+            aimPredicted = 0.0;
+            aimRateValid = false;
+            pulseUntilMs = 0;
+            return 0.0;
+        }
+        aimError = target.txnc;      // raw camera error, for the screen
 
         // --- measure how fast the error is moving -----------------------
         double dtCall = (now - lastAimCallMs) / 1000.0;
@@ -1828,37 +2706,140 @@ public class apriltagtargeting extends LinearOpMode {
     // Controls
     // ---------------------------------------------------------------------
 
-    private void handleButtons(LLResult raw) {
-        // The drive controls are handled first, on purpose: turning must be
-        // armable/disarmable and flippable even when the camera is down,
-        // otherwise a broken Limelight would leave the robot with no way to
-        // stop it or correct it.
-        if (gamepad1.y && !prevY) {
-            turnEnabled = !turnEnabled;
-            if (turnEnabled) {
-                // Arming anchors the grid to the heading the robot held just
-                // before the press (tracked every loop while disarmed), so
-                // "forward" is the direction it was last facing. It stays put
-                // until the next arm.
-                if (!imuReady) {
-                    initImu();          // one retry, in case it was still booting
-                }
-                gridYawZeroDeg = lastHeadingValid ? lastDisarmedHeadingDeg : imuYawDeg();
-                gridReady = imuReady;
-                lastMoveMs = System.currentTimeMillis();
-                idleBoost = false;
-                aimRateValid = false;   // start the aim from rest
-                pulseUntilMs = 0;
-            } else {
-                gridReady = false;
-                stopDrive();
-            }
-            System.out.println(String.format(
-                    "[Target] %s  grid zero %.1f  frame %s",
-                    turnEnabled ? "ARMED" : "disarmed",
-                    gridYawZeroDeg, driveFrameLabel()));
+    /**
+     * Flips RED &lt;-&gt; BLUE. Shared by the INIT screen and the running match,
+     * so the alliance can be chosen before START and still changed live.
+     *
+     * <p>Anything remembered about the old team is dropped: the held frame, the
+     * sticky lock, and an ID gate that pointed into the other team's block.
+     * Otherwise a red pick could survive into a blue match and the robot would
+     * aim at a tag it is not allowed to shoot.
+     */
+    private void switchTeam() {
+        teamRed = !teamRed;
+        heldTargets = null;             // old pick belongs to the other team
+        clearStickyPick();              // ...and so does the sticky lock
+        if (idGate >= 0 && (idGate < teamMin() || idGate > teamMax())) {
+            idGate = -1;                // gate pointed at the other team
         }
-        prevY = gamepad1.y;
+        System.out.println(String.format(
+                "[Target] ALLIANCE -> %s  (tags %d-%d)",
+                teamName(), teamMin(), teamMax()));
+    }
+
+    /**
+     * The only control that works before START: choosing the alliance.
+     *
+     * <p>Called from the INIT loop. D-pad right flips RED/BLUE, exactly like it
+     * does during the match, so the team shown on the Driver Station is the
+     * team the OpMode will run with. Everything else is deliberately ignored
+     * until START, so a stray button cannot start the shooter or arm the aim
+     * while the robot is being carried onto the field.
+     */
+    private void handleInitSelection() {
+        if (gamepad1.dpad_right && !prevDpadRight) {
+            switchTeam();
+        }
+        prevDpadRight = gamepad1.dpad_right;
+    }
+
+    /**
+     * Remembers the first exception seen in the running loop and prints it.
+     *
+     * <p>Non-fatal on purpose: the loop is structured so a camera, aim,
+     * shooter or telemetry fault cannot stop the drivetrain. The Driver
+     * Station shows the reason and the count on the "Fault" line, so a silent
+     * robot always has an explanation. The text is deliberately sticky: a
+     * one-off fault still gets seen at 25 Hz instead of vanishing before the
+     * next screen refresh.
+     */
+    private void recordFault(RuntimeException e) {
+        faultCount++;
+        if (faultText.isEmpty()) {
+            faultText = describe(e);
+        }
+        System.out.println(String.format("[Target] fault #%d: %s",
+                faultCount, describe(e)));
+    }
+
+    /**
+     * Re-runs the drive lookup while it has failed, at most once a second.
+     *
+     * <p>The hardware map is fully populated by the time the loop runs, so a
+     * failure at INIT is normally a transient (hub still booting) or a real
+     * name mismatch. Retrying costs nothing and turns the first case into a
+     * working drivetrain instead of a dead robot.
+     */
+    private void retryDrive() {
+        long now = System.currentTimeMillis();
+        if (now - lastDriveRetryMs < 1000) {
+            return;
+        }
+        lastDriveRetryMs = now;
+        initDrive();
+        if (driveReady) {
+            System.out.println("[Target] drive recovered on retry: "
+                    + nameOf(leftFront) + " " + nameOf(leftRear) + " "
+                    + nameOf(rightFront) + " " + nameOf(rightRear));
+        }
+    }
+
+    /**
+     * Drive-critical controls. Called first every loop, OUTSIDE the camera
+     * try/catch, because the drivetrain depends on all three and a camera
+     * fault must not take them down.
+     *
+     * <p>RB is a HOLD: keep it down to stay armed, let go to disarm. The grid
+     * frame re-anchors on every press. A rising edge arms; a falling edge
+     * disarms. D-pad left flips the drivetrain sign live; D-pad right switches
+     * alliance.
+     */
+    private void handleDriveControls() {
+        // Right bumper is a HOLD: keep it down to stay armed, let go to
+        // disarm. The grid frame re-anchors on every press.
+        boolean armHeld = gamepad1.right_bumper;
+        if (armHeld && !prevArmTrigger) {
+            turnEnabled = true;
+            // Arming anchors the grid to the heading the robot held just
+            // before the press (tracked every loop while disarmed), so
+            // "forward" is the direction it was last facing. It stays put
+            // until the next press.
+            if (!imuReady) {
+                initImu();          // one retry, in case it was still booting
+            }
+            // Anchor to the heading the robot held just before the press. A
+            // read that failed is not a real heading: fall back to a live
+            // read, then to the last good one, then to 0; never poison the
+            // grid with NaN.
+            double imuNow = imuYawDeg();
+            double anchor = Double.NaN;
+            if (lastHeadingValid && Double.isFinite(lastDisarmedHeadingDeg)) {
+                anchor = lastDisarmedHeadingDeg;
+            }
+            if (!Double.isFinite(anchor) && lastImuReadOk && Double.isFinite(imuNow)) {
+                anchor = imuNow;
+            }
+            if (!Double.isFinite(anchor)) {
+                anchor = 0.0;
+            }
+            gridYawZeroDeg = anchor;
+            gridReady = imuReady;
+            lastMoveMs = System.currentTimeMillis();
+            idleBoost = false;
+            aimRateValid = false;   // start the aim from rest
+            pulseUntilMs = 0;
+            System.out.println(String.format(
+                    "[Target] ARMED (held)  grid zero %.1f  frame %s",
+                    gridYawZeroDeg, driveFrameLabel()));
+        } else if (!armHeld && prevArmTrigger) {
+            turnEnabled = false;
+            gridReady = false;
+            aimRateValid = false;   // do not carry a lead into the next press
+            pulseUntilMs = 0;
+            stopDrive();
+            System.out.println("[Target] disarmed (RB released)");
+        }
+        prevArmTrigger = armHeld;
 
         // D-pad left flips the drivetrain sign live. If the robot turns away
         // from the tag, press this once; no recompile needed.
@@ -1872,15 +2853,42 @@ public class apriltagtargeting extends LinearOpMode {
         // D-pad right switches alliance. The two tag blocks are disjoint, so
         // this is the only thing that decides whose tags are candidates.
         if (gamepad1.dpad_right && !prevDpadRight) {
-            teamRed = !teamRed;
-            heldTargets = null;             // old pick belongs to the other team
-            if (idGate >= 0 && (idGate < teamMin() || idGate > teamMax())) {
-                idGate = -1;                // gate pointed at the other team
-            }
-            System.out.println("[Target] team -> " + teamName()
-                    + "  ids " + teamMin() + "-" + teamMax());
+            switchTeam();
         }
         prevDpadRight = gamepad1.dpad_right;
+    }
+
+    private void handleButtons(LLResult raw) {
+        // Swing the mechanism first: it is independent of the camera, so it
+        // must work even when the Limelight is down.
+        // --- shooter mechanism: identical to the match OpMode pidShooter ---
+        // X / A are the flywheel, Y / B the floor intake, LB the feed wheel.
+        // All edges. RB is the aim button (see handleDriveControls).
+        if (gamepad1.x && !prevX) {
+            shooterOn = true;
+            System.out.println("[Target] flywheel ON");
+        } else if (gamepad1.a && !prevA) {
+            shooterOn = false;
+            System.out.println("[Target] flywheel OFF");
+        }
+        prevX = gamepad1.x;
+        prevA = gamepad1.a;
+
+        if (gamepad1.y && !prevY) {
+            intakeOn = true;
+            System.out.println("[Target] intake ON");
+        } else if (gamepad1.b && !prevB) {
+            intakeOn = false;
+            System.out.println("[Target] intake OFF");
+        }
+        prevY = gamepad1.y;
+        prevB = gamepad1.b;
+
+        if (gamepad1.left_bumper && !prevLeftBumper) {
+            feedOn = !feedOn;
+            System.out.println("[Target] feed " + (feedOn ? "ON" : "OFF"));
+        }
+        prevLeftBumper = gamepad1.left_bumper;
 
         if (!limelightReady) {
             return;
@@ -1892,41 +2900,58 @@ public class apriltagtargeting extends LinearOpMode {
         if (gamepad1.dpad_down && !prevDpadDown) {
             changePipeline(-1);
         }
-        // Bumpers step the ID gate: RB forward, LB back. The raw frame is
-        // passed in so the cycle can offer the IDs that are actually in view.
-        if (gamepad1.right_bumper && !prevRightBumper) {
+
+        // Back / Start step the ID gate: LB is the feed wheel and RB now aims.
+        // The raw frame is passed in so the cycle can offer the IDs that are
+        // actually in view.
+        if (gamepad1.start && !prevStart) {
             cycleGate(raw, 1);
         }
-        if (gamepad1.left_bumper && !prevLeftBumper) {
+        if (gamepad1.back && !prevBack) {
             cycleGate(raw, -1);
         }
-        if (gamepad1.b && !prevB) {
+
+        // Camera recovery and debug helpers moved to the optional second
+        // controller, so they cannot be hit by mistake during a match.
+        if (gamepad2.x && !prevPad2X) {
             limelight.reloadPipeline();
             System.out.println("[Target] reload pipeline " + pipeline);
         }
-        if (gamepad1.x && !prevX) {
-            heldTargets = null;
-            System.out.println("[Target] held target dropped");
-        }
-        if (gamepad1.a && !prevA) {
+        if (gamepad2.y && !prevPad2Y) {
             limelight.stop();
             limelight.start();
             System.out.println("[Target] stream restarted");
         }
+        if (gamepad2.b && !prevPad2B) {
+            heldTargets = null;
+            clearStickyPick();
+            System.out.println("[Target] held target dropped");
+        }
+
+        // gamepad2 D-pad nudges the camera mount yaw, 0.5 deg a press.
+        if (gamepad2.dpad_right && !prevPad2DpadRight) {
+            adjustAimTrim(AIM_TRIM_STEP_DEG);
+        }
+        if (gamepad2.dpad_left && !prevPad2DpadLeft) {
+            adjustAimTrim(-AIM_TRIM_STEP_DEG);
+        }
 
         prevDpadUp      = gamepad1.dpad_up;
         prevDpadDown    = gamepad1.dpad_down;
-        prevLeftBumper  = gamepad1.left_bumper;
-        prevRightBumper = gamepad1.right_bumper;
-        prevA = gamepad1.a;
-        prevB = gamepad1.b;
-        prevX = gamepad1.x;
+        prevBack        = gamepad1.back;
+        prevStart       = gamepad1.start;
+        prevPad2X       = gamepad2.x;
+        prevPad2Y       = gamepad2.y;
+        prevPad2B       = gamepad2.b;
+        prevPad2DpadLeft  = gamepad2.dpad_left;
+        prevPad2DpadRight = gamepad2.dpad_right;
     }
 
     private void changePipeline(int delta) {
         pipeline = (pipeline + delta + PIPELINE_COUNT) % PIPELINE_COUNT;
         limelight.pipelineSwitch(pipeline);
         heldTargets = null;
+        clearStickyPick();              // a different pipeline may see other IDs
         System.out.println("[Target] pipeline " + pipeline);
     }
 
@@ -1936,6 +2961,35 @@ public class apriltagtargeting extends LinearOpMode {
 
     private void show(LLResult raw, List<LLTarget> ordered, LLTarget chosen,
                       double turn, double applied) {
+        // ALLIANCE BANNER -- deliberately the very first line, and loud. This is
+        // the one setting that has to be right before the match, so it must be
+        // impossible to miss on the Driver Station. The inactive team is still
+        // listed, greyed by plain text, so it is obvious what the alternative
+        // is and which one is live.
+        boolean atInit = !isStarted();
+        String red  = teamRed  ? ">>> RED <<<"  : "    RED    ";
+        String blue = !teamRed ? ">>> BLUE <<<" : "    BLUE    ";
+        telemetry.addData("=== ALLIANCE ===", String.format(
+                "%s   %s", red, blue));
+        telemetry.addData("Tags", String.format(
+                "RED %d-%d   |   BLUE %d-%d",
+                TEAM_RED_MIN, TEAM_RED_MAX, TEAM_BLUE_MIN, TEAM_BLUE_MAX));
+        if (atInit) {
+            telemetry.addData(">>> CHANGE TEAM <<<",
+                    "D-pad RIGHT, then press START");
+        }
+
+        // If the drivetrain was not built, say so in the loudest way the
+        // screen allows, with the reason. "Cannot move" must never happen
+        // silently.
+        if (!driveReady) {
+            telemetry.addData(">>> CANNOT MOVE <<<", driveError.isEmpty()
+                    ? "no drive" : driveError);
+        } else if (driveBoundByElimination) {
+            telemetry.addData(">>> CHECK MOTORS <<<",
+                    "no known motor names; bound by elimination, order guessed");
+        }
+
         telemetry.addData("Limelight", limelightReady
                 ? "OK  " + limelightSource
                 : "NOT READY " + limelightError);
@@ -1943,7 +2997,7 @@ public class apriltagtargeting extends LinearOpMode {
         // The drive line is deliberately near the top: it is the state that
         // decides whether the robot can move.
         telemetry.addData("Turn", driveReady
-                ? String.format("%s (Y)  sign %+d  cmd %+.3f%s",
+                ? String.format("%s (RB hold)  sign %+d  cmd %+.3f%s",
                 turnEnabled ? "ARMED" : "off",
                 (int) Math.signum(yawSign),
                 applied,
@@ -1956,16 +3010,31 @@ public class apriltagtargeting extends LinearOpMode {
         }
 
         // Stick line: which frame the sticks are read in, the direction after
-        // snapping (raw -> snapped when the snap actually moved it), and the
-        // magnitude. A "89->90" here is the snap doing its job.
+        // snapping (raw -> snapped when the snap actually moved it), the
+        // magnitude, and the TRANSLATION that actually reached the mixer after
+        // the grid frame was applied. A nonzero "-> fwd/str" with a robot that
+        // does not move is a hardware problem, not a code one.
         telemetry.addData("Drive", driveReady
-                ? String.format("%s  stick %s  mag %.2f",
+                ? String.format("%s  stick %s  mag %.2f  -> fwd %+.2f str %+.2f",
                 driveFrameLabel(),
                 stickSnapped
                         ? String.format("%.0f->%.0f", stickRawAngleDeg, stickAngleDeg)
                         : String.format("%.0f", stickAngleDeg),
-                stickMag)
+                stickMag, driveAxialCmd, driveLateralCmd)
                 : "-");
+
+        // The very end of the chain: the four powers handed to the motors.
+        // Nonzero here + still wheels = wiring, hub or brake, never this code.
+        telemetry.addData("Wheels", driveReady
+                ? String.format("fl %+.2f  fr %+.2f  bl %+.2f  br %+.2f",
+                wheelFl, wheelFr, wheelBl, wheelBr)
+                : "not driving");
+
+        // Anything the running loop caught. Sticky, so a one-off fault is still
+        // readable. A count that keeps climbing is a real, repeating problem.
+        if (!faultText.isEmpty()) {
+            telemetry.addData("Fault", String.format("%dx  %s", faultCount, faultText));
+        }
 
         // Discovery only: the configured motors that are not part of the
         // drivetrain (shooter, intake, ...). Nothing here is powered.
@@ -1973,14 +3042,20 @@ public class apriltagtargeting extends LinearOpMode {
 
         telemetry.addData("Intake", intakeMotor == null
                 ? "missing"
-                : (intakeOn ? "ON (LT)" : "off (LT)"));
+                : String.format("%s (Y/B)  %.2f",
+                intakeOn ? "ON" : "off",
+                intakeOn ? INTAKE_POWER : 0.0));
         telemetry.addData("Shooter", shooterMotor == null
                 ? "missing"
-                : String.format("%s (hold RT)  fly %.2f  feed %.2f  %.0f rpm",
-                shootState,
-                shootState == ShootState.IDLE ? 0.0 : SHOOTER_POWER,
-                shootState == ShootState.FEEDING ? FEED_POWER : 0.0,
-                shooterRpm));
+                : String.format("%s (X/A)  %.0f / %.0f t/s  %.0f rpm  feed %s",
+                shooterOn ? "ON" : "off",
+                shooterTicks,
+                SHOOTER_TARGET_TICKS,
+                shooterRpm,
+                feedOn ? String.format("%.2f (LB)", FEED_POWER) : "off (LB)"));
+        telemetry.addData("Blocker", blocker == null
+                ? "absent"
+                : "parked closed (no control)");
 
         LLStatus status = cachedStatus();
         if (status != null) {
@@ -2007,15 +3082,18 @@ public class apriltagtargeting extends LinearOpMode {
 
         telemetry.addData("Order", ORDER_NAME);
 
-        telemetry.addData("Team", String.format(
-                "%s  ids %d-%d  (D-pad right)  %d in view",
-                teamName(), teamMin(), teamMax(),
-                visibleIds(raw, teamMin(), teamMax()).size()));
+        // Both teams' visible counts, so it is obvious which block the tags in
+        // front of the robot belong to. The active team is the one in the
+        // banner at the top.
+        telemetry.addData("In view", String.format(
+                "RED %d   |   BLUE %d",
+                visibleIds(raw, TEAM_RED_MIN, TEAM_RED_MAX).size(),
+                visibleIds(raw, TEAM_BLUE_MIN, TEAM_BLUE_MAX).size()));
 
         // The gate, and every ID that is actually in view. When those two
         // disagree, "Target: none" is the gate working, not a camera fault.
         telemetry.addData("Gate", String.format(
-                "%s  (visible %s)  LB/RB to change",
+                "%s  (visible %s)  Back/Start to change",
                 idGate < 0 ? "any" : "#" + idGate,
                 idList(raw, teamMin(), teamMax())));
 
@@ -2028,14 +3106,23 @@ public class apriltagtargeting extends LinearOpMode {
             return;
         }
 
+        String facingText = Double.isNaN(chosen.facingDeg)
+                ? "-"
+                : String.format("%.0f", chosen.facingDeg);
         telemetry.addData("Target", String.format(
-                "%s  tx %+.1f  ty %+.1f  ta %.4f  range %s",
+                "%s%s  tx %+.1f  ty %+.1f  ta %.4f  range %s  face %s",
+                targetLive ? "" : "HELD ",
                 chosen.label, chosen.tx, chosen.ty, chosen.area,
-                fmtRange(chosen.rangeM)));
+                fmtRange(chosen.rangeM), facingText));
 
-        telemetry.addData("Aim", String.format(
-                "err %+.1f  rate %+.0f dps  pred %+.1f  turn %+.3f",
-                aimError, aimRateDps, aimPredicted, turn));
+        telemetry.addData("Aim", targetLive
+                ? String.format(
+                "err %+.1f  rate %+.0f dps  pred %+.1f  turn %+.3f  boost %.2fx  cam %+.1f",
+                aimError, aimRateDps, aimPredicted, turn,
+                aimRangeScale, cameraYawDeg())
+                : String.format(turnEnabled
+                ? "no tag: right stick rotates  (cmd %+.3f)"
+                : "no tag, turn %+.3f (not chasing)", applied));
 
         // The whole ordered list, so it is obvious what the strategy did.
         StringBuilder sb = new StringBuilder();
@@ -2048,7 +3135,7 @@ public class apriltagtargeting extends LinearOpMode {
             if (shown > 0) {
                 sb.append("  ");
             }
-            sb.append(String.format("#%d %.3f", t.id, t.area));
+            sb.append(String.format("#%d ta %.3f f %.0f", t.id, t.area, t.facingDeg));
             shown++;
         }
         telemetry.addData("List", sb.toString());
@@ -2062,13 +3149,14 @@ public class apriltagtargeting extends LinearOpMode {
         lastLogMs = now;
 
         System.out.println(String.format(
-                "[Target] %s | pipe=%d tags=%d team=%s gate=%s chosen=%s turn=%.3f sign=%+d %s%s",
+                "[Target] %s | pipe=%d tags=%d team=%s gate=%s sticky=%s chosen=%s turn=%.3f sign=%+d %s%s",
                 ORDER_NAME,
                 raw.getPipelineIndex(),
                 visibleIds(raw, teamMin(), teamMax()).size(),
                 teamName(),
                 idGate < 0 ? "any" : "#" + idGate,
-                chosen == null ? "none" : chosen.label,
+                stickyId < 0 ? "none" : "#" + stickyId,
+                chosen == null ? "none" : (targetLive ? chosen.label : chosen.label + " (held)"),
                 turn,
                 (int) Math.signum(yawSign),
                 turnEnabled ? "armed" : "off",
@@ -2139,6 +3227,7 @@ public class apriltagtargeting extends LinearOpMode {
         double area;           // raw ta from the Limelight, not normalised
         double rangeM;         // metres, negative when there is no pose solve
         double tagYawDeg;      // tag yaw in camera space, NaN without a pose
+        double facingDeg;      // how far the tag faces us: 0 = front on, 180 = back
         double stalenessMs;    // age of the frame this came from
     }
 }
