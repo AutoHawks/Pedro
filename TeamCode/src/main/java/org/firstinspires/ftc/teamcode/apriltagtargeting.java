@@ -462,9 +462,9 @@ public class apriltagtargeting extends LinearOpMode {
     //     setVelocity(SHOOTER_TARGET_TICKS)
     //
     // SHOOTER_TARGET_TICKS is ENCODER TICKS PER SECOND, not RPM -- that is what
-    // setVelocity() takes. At 28 counts per revolution, 1100 t/s is
-    // 2357 rpm at the motor shaft, which is exactly what pidShooter runs.
-    // If you want a true 1,100 rpm instead, the number is 513.
+    // setVelocity() takes. At 28 counts per revolution, 1200 t/s is
+    // 2520 rpm at the motor shaft, which is exactly what pidShooter runs.
+    // If you want a true 1,200 rpm instead, the number is 576.
     private static final double  SHOOTER_TARGET_TICKS = 1100.0;
     private static final double  SHOOTER_PID_P        = 300.0;
     private static final double  SHOOTER_PID_I        = 0.0;

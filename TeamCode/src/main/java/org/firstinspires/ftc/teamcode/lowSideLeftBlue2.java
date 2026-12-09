@@ -73,6 +73,8 @@ public class lowSideLeftBlue2 extends LinearOpMode {
 
     // Maximum feed duration for a tag-assisted shot.
     private static final long GOAL_SHOT_TIME_MS = 4500;
+    // If no AprilTag is seen within this time after autonomous starts, skip to parking.
+    private static final long APRILTAG_SEARCH_TIMEOUT_MS = 20000;
     // Maximum time to aim; after this the state machine continues even without alignment.
     private static final long AIM_TIMEOUT_MS = 2000;
     // Scale Pedro's target path velocity for each intake-route segment.
@@ -96,6 +98,10 @@ public class lowSideLeftBlue2 extends LinearOpMode {
 
     public Pose getDriveToIntakeStart() {
         return driveToIntakeStart;
+    }
+
+    public Pose getDriveToShoot2Control1() {
+        return driveToShoot2Control1;
     }
 
     // Each enum value is one autonomous action/state, executed by runStep().
@@ -141,14 +147,10 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     private final Pose driveToIntake = poseFactory.of(133, 134.5, 0);
     private final Pose driveToShoot2Start = poseFactory.of(133, 134.5, 0);
     private final Pose driveToShoot2 = poseFactory.of(82.5725, 15.1475, -90);
-    private final Pose driveToShoot2Through1 = poseFactory.of(126.4961, 114.1462, 0);
-    private final Pose driveToShoot2Through2 = poseFactory.of(121.8586, 97.2452, 0);
-    private final Pose driveToShoot2Through3 = poseFactory.of(118.9229, 79.9683, 0);
-    private final Pose driveToShoot2Through4 = poseFactory.of(116.6068, 62.5914, 0);
-    private final Pose driveToShoot2Through5 = poseFactory.of(112.8242, 45.4814, 0);
-    private final Pose driveToShoot2Through6 = poseFactory.of(107.8556, 28.7443, 0);
-    private final Pose driveToShoot2Through7 = poseFactory.of(95.2302, 18.66, 180);
-    private final Pose driveToParkStart = poseFactory.of(82.5725, 15.1475, 180);
+    private final Pose driveToShoot2Control1 = poseFactory.of(96.7137, 103.6467, 0);
+    private final Pose driveToShoot2Through1 = poseFactory.of(107.8556, 28.7443, 0);
+    private final Pose driveToShoot2Through2 = poseFactory.of(95.2302, 18.66, 180);
+    private final Pose driveToParkStart = poseFactory.of(95.2302, 18.66, 180);
     private final Pose driveToPark = poseFactory.of(127.7416, 26.5154, 0);
 
     // Pedro Pathing follower wrapper: owns robot movement and odometry.
@@ -164,6 +166,8 @@ public class lowSideLeftBlue2 extends LinearOpMode {
 
     // Timer restarted every time the state machine enters a new action.
     private final ElapsedTime stepTimer = new ElapsedTime();
+    // Measures the AprilTag search window from the start of autonomous.
+    private final ElapsedTime aprilTagSearchTimer = new ElapsedTime();
     // Tracks how long the active path has gone without measurable pose progress.
     private final ElapsedTime pathProgressTimer = new ElapsedTime();
     // Times the brief overlap between the intake and the start of driveToShoot2.
@@ -184,6 +188,12 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     private boolean intakeShutdownPending;
     // True when the latest fresh Limelight result contains one or more AprilTags.
     private boolean aprilTagVisible;
+    // Remains true if any AprilTag was seen during the initial search window.
+    private boolean aprilTagSeenDuringSearch;
+    // Prevents the no-tag fallback from being triggered more than once.
+    private boolean noTagFallbackActive;
+    // Use the robot's current pose as the start for timeout fallback paths.
+    private boolean parkFromCurrentPose;
     // Number of AprilTags reported in the most recently polled Limelight frame.
     private int aprilTagCount;
     // Latest horizontal angle to the nearest visible AprilTag; NaN means no tag is visible.
@@ -247,6 +257,7 @@ public class lowSideLeftBlue2 extends LinearOpMode {
 
         // Start the timer for the first enum state.
         stepTimer.reset();
+        aprilTagSearchTimer.reset();
         try {
             // Repeat until stopped or the FINISHED enum step has been reached.
             while (opModeIsActive() && step != AutoStep.FINISHED) {
@@ -268,6 +279,17 @@ public class lowSideLeftBlue2 extends LinearOpMode {
                     aprilTagVisible = false;
                     lastTargetX = Double.NaN;
                     lastTargetRangeInches = Double.NaN;
+                }
+
+                if (aprilTagVisible) {
+                    aprilTagSeenDuringSearch = true;
+                }
+                if (aprilTagSearchTimer.milliseconds() >= APRILTAG_SEARCH_TIMEOUT_MS
+                        && !aprilTagSeenDuringSearch
+                        && !noTagFallbackActive
+                        && step != AutoStep.DRIVE_TO_PARK
+                        && step != AutoStep.FINISHED) {
+                    startNoTagFallbackRoute();
                 }
 
                 // Run the behavior assigned to the current enum state.
@@ -302,7 +324,10 @@ public class lowSideLeftBlue2 extends LinearOpMode {
                 break;
             // Follow driveToRotate after the starting shot.
             case DRIVE_TO_ROTATE:
-                followPath(pathToRotate(), AutoStep.DRIVE_TO_WALL);
+                followPath(
+                        noTagFallbackActive ? pathToRotateFromCurrentPose() : pathToRotate(),
+                        noTagFallbackActive ? AutoStep.DRIVE_TO_PARK : AutoStep.DRIVE_TO_WALL
+                );
                 break;
             // Follow driveToWall.
             case DRIVE_TO_WALL:
@@ -359,22 +384,7 @@ public class lowSideLeftBlue2 extends LinearOpMode {
                 followPath(pathShoot2Through2(), AutoStep.DRIVE_TO_SHOOT2_THROUGH3);
                 break;
             case DRIVE_TO_SHOOT2_THROUGH3:
-                followPath(pathShoot2Through3(), AutoStep.DRIVE_TO_SHOOT2_THROUGH4);
-                break;
-            case DRIVE_TO_SHOOT2_THROUGH4:
-                followPath(pathShoot2Through4(), AutoStep.DRIVE_TO_SHOOT2_THROUGH5);
-                break;
-            case DRIVE_TO_SHOOT2_THROUGH5:
-                followPath(pathShoot2Through5(), AutoStep.DRIVE_TO_SHOOT2_THROUGH6);
-                break;
-            case DRIVE_TO_SHOOT2_THROUGH6:
-                followPath(pathShoot2Through6(), AutoStep.DRIVE_TO_SHOOT2_THROUGH7);
-                break;
-            case DRIVE_TO_SHOOT2_THROUGH7:
-                followPath(pathShoot2Through7(), AutoStep.DRIVE_TO_SHOOT2);
-                break;
-            case DRIVE_TO_SHOOT2:
-                followPath(pathToShoot2(), AutoStep.FIND_TAG_AT_SHOOT2);
+                followPath(pathShoot2Through3(), AutoStep.FIND_TAG_AT_SHOOT2);
                 break;
             // At the end of driveToShoot2, aim and shoot if a tag is found.
             case FIND_TAG_AT_SHOOT2:
@@ -395,13 +405,25 @@ public class lowSideLeftBlue2 extends LinearOpMode {
                 break;
             // Follow driveToPark after the second shot, or if no tag is found.
             case DRIVE_TO_PARK:
-                followPath(pathToPark(), AutoStep.FINISHED);
+                followPath(
+                        parkFromCurrentPose ? pathToParkFromCurrentPose() : pathToPark(),
+                        AutoStep.FINISHED
+                );
                 break;
             // Put any final stop/cleanup action here if you add one.
             case FINISHED:
                 drive.follower().stop();
                 break;
         }
+    }
+
+    private void startNoTagFallbackRoute() {
+        drive.follower().stop();
+        stopMechanisms();
+        intakeShutdownPending = false;
+        parkFromCurrentPose = true;
+        noTagFallbackActive = true;
+        advanceTo(AutoStep.DRIVE_TO_ROTATE);
     }
 
     // Starts a path once, then moves the state machine forward when Pedro stops following it.
@@ -625,6 +647,10 @@ public class lowSideLeftBlue2 extends LinearOpMode {
         return Paths.line(start, driveToRotate).tangent();
     }
 
+    private Path pathToRotateFromCurrentPose() {
+        return Paths.line(drive.pose(), driveToRotate).tangent();
+    }
+
     // Path from driveToRotate to driveToWall.
     private Path pathToWall() {
         return Paths.line(driveToWallStart, driveToWall).tangent();
@@ -646,31 +672,15 @@ public class lowSideLeftBlue2 extends LinearOpMode {
     }
 
     private Path pathShoot2Through3() {
-        return Paths.line(driveToShoot2Through2, driveToShoot2Through3).tangent();
-    }
-
-    private Path pathShoot2Through4() {
-        return Paths.line(driveToShoot2Through3, driveToShoot2Through4).tangent();
-    }
-
-    private Path pathShoot2Through5() {
-        return Paths.line(driveToShoot2Through4, driveToShoot2Through5).tangent();
-    }
-
-    private Path pathShoot2Through6() {
-        return Paths.line(driveToShoot2Through5, driveToShoot2Through6).tangent();
-    }
-
-    private Path pathShoot2Through7() {
-        return Paths.line(driveToShoot2Through6, driveToShoot2Through7).tangent();
-    }
-
-    private Path pathToShoot2() {
-        return Paths.line(driveToShoot2Through7, driveToShoot2).constant(driveToShoot2);
+        return Paths.line(driveToShoot2Through2, driveToShoot2).constant(driveToShoot2);
     }
 
     private Path pathToPark() {
         return Paths.line(driveToParkStart, driveToPark).constant(driveToPark);
+    }
+
+    private Path pathToParkFromCurrentPose() {
+        return Paths.line(drive.pose(), driveToPark).constant(driveToPark);
     }
 
     // Keeps a calculated motor command between its lower and upper limits.
