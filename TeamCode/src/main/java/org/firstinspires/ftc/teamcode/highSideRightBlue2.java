@@ -80,6 +80,9 @@ public class highSideRightBlue2 extends LinearOpMode {
     private static final double AIM_TURN_SIGN = 1.0;
     // Ignore camera results older than this age, in milliseconds.
     private static final double MAX_LIMELIGHT_STALENESS_MS = 250;
+    // Blue alliance tag block: only these AprilTag IDs may become targets.
+    private static final int BLUE_TAG_ID_MIN = 38;
+    private static final int BLUE_TAG_ID_MAX = 45;
 
     // Each enum value is one autonomous action/state, executed by runStep().
     private enum AutoStep {
@@ -215,9 +218,9 @@ public class highSideRightBlue2 extends LinearOpMode {
                 LLResult result = limelight.pollLatestResult();
                 // Only trust current, valid results that contain at least one AprilTag.
                 if (isFreshAprilTagResult(result)) {
-                    aprilTagVisible = true;
                     // Use Limelight targets for aiming/range without overriding Pedro localization.
                     updateTarget(result.getFiducialResults());
+                    aprilTagVisible = hasTarget(result.getFiducialResults());
                 } else {
                     // Do not continue aiming from a stale or missing camera result.
                     aprilTagVisible = false;
@@ -405,11 +408,18 @@ public class highSideRightBlue2 extends LinearOpMode {
         drive.follower().manual(0, 0, turn);
     }
 
-    // Finds the nearest tag in the current frame and stores its bearing and range.
+    // Finds the nearest matching-team tag in the current frame and stores its bearing and range.
     private void updateTarget(List<LLResultTypes.FiducialResult> tags) {
         lastTargetX = Double.NaN;
         lastTargetRangeInches = Double.NaN;
         for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag == null) {
+                continue;
+            }
+            int tagId = tag.getFiducialId();
+            if (tagId < BLUE_TAG_ID_MIN || tagId > BLUE_TAG_ID_MAX) {
+                continue;
+            }
             Pose3D tagPose = tag.getTargetPoseCameraSpace();
             if (tagPose == null || tagPose.getPosition() == null) {
                 continue;
@@ -426,6 +436,23 @@ public class highSideRightBlue2 extends LinearOpMode {
                 lastTargetX = tag.getTargetXDegreesNoCrosshair();
             }
         }
+    }
+
+    // Returns true when the frame contains at least one tag from the Blue alliance block.
+    private boolean hasTarget(List<LLResultTypes.FiducialResult> tags) {
+        if (tags == null) {
+            return false;
+        }
+        for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag == null) {
+                continue;
+            }
+            int tagId = tag.getFiducialId();
+            if (tagId >= BLUE_TAG_ID_MIN && tagId <= BLUE_TAG_ID_MAX) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Returns true only when a visible tag has a valid measured range within the shooting limit.

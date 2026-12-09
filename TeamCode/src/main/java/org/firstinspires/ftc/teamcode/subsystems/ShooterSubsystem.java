@@ -34,8 +34,31 @@ public final class ShooterSubsystem {
         shooter.setPower(power);
     }
 
+    /**
+     * Stops the flywheel with a braking zero.
+     *
+     * <p>Every write is independent: if one fails, the others still run, and
+     * the failure is logged. BRAKE is re-asserted so a zero command can never
+     * leave the motor coasting, even when a caller explicitly configured
+     * FLOAT earlier. Both zero velocity and zero power are written because
+     * RUN_USING_ENCODER holds a velocity target: clearing only power would
+     * leave that target in place.
+     */
     public void stop() {
-        shooter.setVelocity(0);
-        shooter.setPower(0);
+        try {
+            shooter.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        } catch (RuntimeException e) {
+            System.out.println("[ShooterSubsystem] STOP FAILED BRAKE: " + e);
+        }
+        try {
+            shooter.setVelocity(0);
+        } catch (RuntimeException e) {
+            System.out.println("[ShooterSubsystem] STOP FAILED setVelocity(0): " + e);
+        }
+        try {
+            shooter.setPower(0);
+        } catch (RuntimeException e) {
+            System.out.println("[ShooterSubsystem] STOP FAILED setPower(0): " + e);
+        }
     }
 }

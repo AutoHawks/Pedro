@@ -24,9 +24,32 @@ public final class IntakeSubsystem {
         rightRoller.setPower(-1);
     }
 
+    /**
+     * Stops all three intake devices. Each write is independent: a failure on
+     * the motor can never skip the rollers, and every failure is logged. The
+     * motor gets a braking zero; CR servos have no brake, so zero is their
+     * only stop.
+     */
     public void stop() {
-        motor.setPower(0);
-        leftRoller.setPower(0);
-        rightRoller.setPower(0);
+        try {
+            motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        } catch (RuntimeException e) {
+            System.out.println("[IntakeSubsystem] STOP FAILED BRAKE: " + e);
+        }
+        try {
+            motor.setPower(0);
+        } catch (RuntimeException e) {
+            System.out.println("[IntakeSubsystem] STOP FAILED motor.setPower(0): " + e);
+        }
+        try {
+            leftRoller.setPower(0);
+        } catch (RuntimeException e) {
+            System.out.println("[IntakeSubsystem] STOP FAILED leftRoller.setPower(0): " + e);
+        }
+        try {
+            rightRoller.setPower(0);
+        } catch (RuntimeException e) {
+            System.out.println("[IntakeSubsystem] STOP FAILED rightRoller.setPower(0): " + e);
+        }
     }
 }

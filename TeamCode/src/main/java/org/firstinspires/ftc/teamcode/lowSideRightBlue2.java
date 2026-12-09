@@ -95,6 +95,9 @@ public class lowSideRightBlue2 extends LinearOpMode {
     private static final double AIM_TURN_SIGN = -1.0;
     // Ignore camera results older than this age, in milliseconds.
     private static final double MAX_LIMELIGHT_STALENESS_MS = 250;
+    // Blue alliance tag block: only these AprilTag IDs may become targets.
+    private static final int BLUE_TAG_ID_MIN = 38;
+    private static final int BLUE_TAG_ID_MAX = 45;
 
     public Pose getDriveToIntakeStart() {
         return driveToIntakeStart;
@@ -271,9 +274,9 @@ public class lowSideRightBlue2 extends LinearOpMode {
                         : result.getFiducialResults().size();
                 // Only trust current, valid results that contain at least one AprilTag.
                 if (isFreshAprilTagResult(result)) {
-                    aprilTagVisible = true;
                     // AprilTags provide target bearing/range for aiming only; Pedro controls path pose.
                     updateTarget(result.getFiducialResults());
+                    aprilTagVisible = hasTarget(result.getFiducialResults());
                 } else {
                     // Do not continue aiming from a stale or missing camera result.
                     aprilTagVisible = false;
@@ -469,6 +472,12 @@ public class lowSideRightBlue2 extends LinearOpMode {
 
     // Runs the shooter until the requested duration expires or autonomous stops.
     private void shootFor(long durationMs, double targetVelocity) {
+        // Stop the shot if no matching-team AprilTag remains in the current frame.
+        if (step == AutoStep.SHOOT_AT_GOAL && !aprilTagVisible) {
+            stopShooting();
+            advanceTo(nextRouteStep);
+            return;
+        }
             // Command the flywheel toward the selected speed.
         shooter.setVelocity(targetVelocity);
         // Wait two seconds from the start of this shot before moving a piece into the shooter.
@@ -517,11 +526,18 @@ public class lowSideRightBlue2 extends LinearOpMode {
         drive.follower().manual(0, 0, turn);
     }
 
-    // Selects the nearest tag when range is available, otherwise the first visible tag.
+    // Selects the nearest matching-team tag when range is available, otherwise the first matching-team tag.
     private void updateTarget(List<LLResultTypes.FiducialResult> tags) {
         lastTargetX = Double.NaN;
         lastTargetRangeInches = Double.NaN;
         for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag == null) {
+                continue;
+            }
+            int tagId = tag.getFiducialId();
+            if (tagId < BLUE_TAG_ID_MIN || tagId > BLUE_TAG_ID_MAX) {
+                continue;
+            }
             double targetX = tag.getTargetXDegreesNoCrosshair();
             Pose3D tagPose = tag.getTargetPoseCameraSpace();
             double range = Double.NaN;
@@ -541,6 +557,23 @@ public class lowSideRightBlue2 extends LinearOpMode {
                 lastTargetRangeInches = range;
             }
         }
+    }
+
+    // Returns true when the frame contains at least one tag from the Blue alliance block.
+    private boolean hasTarget(List<LLResultTypes.FiducialResult> tags) {
+        if (tags == null) {
+            return false;
+        }
+        for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag == null) {
+                continue;
+            }
+            int tagId = tag.getFiducialId();
+            if (tagId >= BLUE_TAG_ID_MIN && tagId <= BLUE_TAG_ID_MAX) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Rejects missing, invalid, stale, or non-AprilTag frames.
