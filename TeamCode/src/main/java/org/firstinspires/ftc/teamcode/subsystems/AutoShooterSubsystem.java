@@ -25,8 +25,20 @@ public final class AutoShooterSubsystem {
         shooterIntake.run();
     }
 
+    /**
+     * Stops both mechanisms independently. If stopping the flywheel throws,
+     * the feed is still stopped, and the failure is logged.
+     */
     public void stop() {
-        shooter.stop();
-        shooterIntake.stop();
+        try {
+            shooter.stop();
+        } catch (RuntimeException e) {
+            System.out.println("[AutoShooterSubsystem] STOP FAILED shooter: " + e);
+        }
+        try {
+            shooterIntake.stop();
+        } catch (RuntimeException e) {
+            System.out.println("[AutoShooterSubsystem] STOP FAILED shooterIntake: " + e);
+        }
     }
 }

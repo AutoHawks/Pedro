@@ -73,13 +73,14 @@
  *   aim gets the bigger parked cap and swings round briskly. The "Turn" line
  *   shows BOOST while that is active.
  *
- *   Range boost: the aim command is scaled up with tag distance in a straight
- *   line. At AIM_RANGE_NEAR_M or closer it is unchanged (1.0x), it climbs
- *   linearly to 1 + AIM_RANGE_BOOST at AIM_RANGE_FAR_M, and holds that value
- *   further out. AIM_RANGE_BOOST is a fraction: 0.60 = +60%. The range is read
- *   from the live Limelight pose every frame, armed or not, so the boost is
- *   already in place the instant RB is pressed. The "Aim" line shows it as
- *   "boost 1.60x". A tag with no pose solve reads 1.00x.
+ *   Range boost: the aim command is scaled up when the tag is CLOSE in a
+ *   straight line. At AIM_RANGE_NEAR_M or closer it is boosted
+ *   (1 + AIM_RANGE_BOOST), it falls linearly back to 1.0x at AIM_RANGE_FAR_M,
+ *   and holds 1.0x further out. AIM_RANGE_BOOST is a fraction:
+ *   0.60 = +60% at close range. The range is read from the live Limelight pose
+ *   every frame, armed or not, so the boost is already in place the instant RB
+ *   is pressed. The "Aim" line shows it as "boost 1.60x". A tag with no pose
+ *   solve reads 1.00x.
  *
  *   Note: while you are translating, MOVE_AIM_DERATE shrinks the aim's cap, so
  *   the boost is applied to that smaller cap. The full boost is most visible
@@ -101,19 +102,27 @@
  *   Every part is a switch, so the mechanism behaves exactly as it does in
  *   pidShooter and the drivers' muscle memory transfers:
  *
- *       X   flywheel ON  (1100 ticks/s)      A   flywheel OFF
+ *       X   flywheel ON                      A   flywheel OFF
  *       Y   floor intake ON                  B   floor intake OFF
  *       LB  feed wheel toggle (half power)
+ *
+ *   Flywheel velocity is distance-based when a live tag has a valid range:
+ *   SHOOTER_TARGET_TICKS at SHOOTER_RANGE_NEAR_M or closer, rising linearly
+ *   to SHOOTER_TARGET_TICKS * (1 + SHOOTER_RANGE_BOOST) at
+ *   SHOOTER_RANGE_FAR_M or farther. With no tag/range it uses
+ *   SHOOTER_TARGET_TICKS. Nothing here clamps motor output; edit
+ *   SHOOTER_TARGET_TICKS and SHOOTER_RANGE_BOOST for tuning.
  *
  *   The blocker servo is gone: it is parked closed at init and never driven.
  *   RB belongs to the aim now, so it is not a mechanism button.
  *
  *   The flywheel uses the SDK's own velocity PID, exactly as the proven
  *   pidShooter OpMode does: RUN_USING_ENCODER with
- *   setVelocityPIDFCoefficients(300, 0, 0, 10) and setVelocity(1100). That
- *   1100 is ENCODER TICKS PER SECOND, not RPM -- about 2,357 rpm at 28 counts
- *   per revolution. The motor controller holds it, so a ball or a battery sag
- *   is corrected without any loop in this file.
+ *   setVelocityPIDFCoefficients(300, 0, 0, 10), and setVelocity() receives
+ *   ENCODER TICKS PER SECOND, not RPM. With SHOOTER_TARGET_TICKS = 1100,
+ *   the base target is about 2,357 rpm at 28 counts per revolution. The motor
+ *   controller holds each range-scaled target, so a ball or battery sag is
+ *   corrected without any loop in this file.
  *
  *   Nothing is sequenced: spin the wheel with X, then toggle the feed with LB.
  *   That is the same order the match code needs.
@@ -442,7 +451,7 @@ public class apriltagtargeting extends LinearOpMode {
     // Nothing here is automatic: every part is a switch, so the mechanism
     // behaves the same on this robot as it does in a match.
     //
-    //   X   flywheel to SHOOTER_TARGET_TICKS        A   flywheel to 0
+    //   X   flywheel on                           A   flywheel to 0
     //   Y   floor intake on                         B   floor intake off
     //   LB  feed wheel toggle (0.5)
     //
@@ -459,13 +468,21 @@ public class apriltagtargeting extends LinearOpMode {
     // controller holds a velocity for us.
     //
     //     setVelocityPIDFCoefficients(P, I, D, F)  = (300, 0, 0, 10)
-    //     setVelocity(SHOOTER_TARGET_TICKS)
+    //     setVelocity(SHOOTER_TARGET_TICKS * shooterRangeScale(rangeM))
     //
     // SHOOTER_TARGET_TICKS is ENCODER TICKS PER SECOND, not RPM -- that is what
-    // setVelocity() takes. At 28 counts per revolution, 1200 t/s is
-    // 2520 rpm at the motor shaft, which is exactly what pidShooter runs.
+    // setVelocity() takes. At 28 counts per revolution, 1100 t/s is
+    // about 2357 rpm at the motor shaft at SHOOTER_GEAR_RATIO = 1.
     // If you want a true 1,200 rpm instead, the number is 576.
+    //
+    // SHOOTER_TARGET_TICKS is the velocity at/below SHOOTER_RANGE_NEAR_M (and
+    // when no valid tag range is available). Farther tags add up to
+    // SHOOTER_RANGE_BOOST, reaching it at SHOOTER_RANGE_FAR_M. There is no
+    // separate output-speed clamp in this file.
     private static final double  SHOOTER_TARGET_TICKS = 1100.0;
+    private static final double  SHOOTER_RANGE_NEAR_M = 2.5;
+    private static final double  SHOOTER_RANGE_FAR_M  = 4.2;
+    private static final double  SHOOTER_RANGE_BOOST  = 0.50;   // +50% at FAR
     private static final double  SHOOTER_PID_P        = 300.0;
     private static final double  SHOOTER_PID_I        = 0.0;
     private static final double  SHOOTER_PID_D        = 0.0;
@@ -633,24 +650,24 @@ public class apriltagtargeting extends LinearOpMode {
     // ---------------------------------------------------------------------
     // Range-based aim speed
     // ---------------------------------------------------------------------
-    // The further away the tag is, the more of the aim's turn budget is spent
-    // closing a given bearing error, so scale the whole aim command up with
-    // range. The increase is LINEAR:
+    // When the tag is close, more of the aim's turn budget is spent closing a
+    // given bearing error, so scale the whole aim command up when close. The
+    // change is LINEAR with distance:
     //
-    //     NEAR or closer   1.00x
-    //     halfway          halfway to the full boost
-    //     FAR or beyond    1 + AIM_RANGE_BOOST, and it stays there
+    //     NEAR or closer   1 + AIM_RANGE_BOOST, and it stays there
+    //     halfway          halfway back to normal
+    //     FAR or beyond    1.00x
     //
     // AIM_RANGE_BOOST is a FRACTION: 0.50 means +50%, 0.60 means +60%. So with
-    // NEAR 2.4, FAR 3.8, BOOST 0.60 the scale climbs 1.00 -> 1.60 across
-    // 2.4 m -> 3.8 m and then holds 1.60x.
+    // NEAR 2.4, FAR 3.8, BOOST 0.60 the scale falls 1.60 -> 1.00 across
+    // 2.4 m -> 3.8 m and then holds 1.00x.
     //
     // The range comes from the live Limelight pose and is measured every frame,
     // armed or not, so the scale is already correct the instant RB is pressed.
     // A tag with no pose solve (negative range) gets the normal 1.0x.
-    private static final double AIM_RANGE_NEAR_M = 2.5;   // boost starts here
-    private static final double AIM_RANGE_FAR_M  = 4.2;   // boost is full here
-    private static final double AIM_RANGE_BOOST  = 0.15;  // 0.20 = +20%
+    private static final double AIM_RANGE_NEAR_M = 2.5;   // full boost here
+    private static final double AIM_RANGE_FAR_M  = 4.2;   // boost ends here
+    private static final double AIM_RANGE_BOOST  = 0.15;  // +15% when close
 
     // ---------------------------------------------------------------------
     // Camera mount yaw
@@ -783,7 +800,7 @@ public class apriltagtargeting extends LinearOpMode {
     private double  aimError;
     private double  aimPredicted;
     // Live range-based multiplier on the aim command. 1.0 = no change; up to
-    // 1 + AIM_RANGE_BOOST at far range. Refreshed every loop from the frame.
+    // 1 + AIM_RANGE_BOOST at close range. Refreshed every loop from the frame.
     private double  aimRangeScale = 1.0;
     // Live camera mount yaw, degrees. Starts at the constant above and is
     // nudged with gamepad2 D-pad left / right.
@@ -881,6 +898,7 @@ public class apriltagtargeting extends LinearOpMode {
     private boolean  prevArmTrigger;            // RB edge, previous loop
     private double   shooterRpm;
     private double   shooterTicks;       // measured ticks per second
+    private double   shooterTargetTicks = SHOOTER_TARGET_TICKS;   // commanded t/s
 
     private boolean prevDpadUp, prevDpadDown, prevDpadLeft, prevDpadRight;
     private boolean prevA, prevB, prevX, prevY;
@@ -962,6 +980,7 @@ public class apriltagtargeting extends LinearOpMode {
                 List<LLTarget> targets = new ArrayList<>();
                 LLTarget chosen = null;
                 double turn = 0.0;
+                double shooterRangeM = -1.0;
                 boolean faulted = false;
                 boolean sticksRead = false;
                 try {
@@ -976,10 +995,6 @@ public class apriltagtargeting extends LinearOpMode {
                     // cycle below always sees every tag that is actually in
                     // view.
                     handleButtons(raw);
-
-                    // The mechanism is independent of the camera, so it runs
-                    // even when the Limelight is down.
-                    updateShooter(now);
 
                     targets = buildTargets(raw, idGate, teamMin(), teamMax());
 
@@ -1005,6 +1020,8 @@ public class apriltagtargeting extends LinearOpMode {
                     orderTargets(targets);
                     applyStickyPick(targets, live, now);
                     chosen = targets.isEmpty() ? null : targets.get(0);
+                    shooterRangeM = (live && chosen != null)
+                            ? chosen.rangeM : -1.0;
 
                     // Range-based aim speed, refreshed from the live pose
                     // every loop -- armed or not -- so the boost is already
@@ -1042,8 +1059,18 @@ public class apriltagtargeting extends LinearOpMode {
                     targets = new ArrayList<>();
                     chosen = null;
                     turn = 0.0;
+                    shooterRangeM = -1.0;
                 }
                 aimFault = faulted;
+
+                // Mechanism is independent of camera/aim. Even if targeting
+                // throws, intake/feed/shooter keep their commanded state and
+                // shooter range simply falls back to its base velocity.
+                try {
+                    updateShooter(now, shooterRangeM);
+                } catch (RuntimeException e) {
+                    recordFault(e);
+                }
 
                 // ---- 3. drive, unconditionally -----------------------------
                 // Sticks are read here, AFTER the arm button has been handled,
@@ -1096,7 +1123,12 @@ public class apriltagtargeting extends LinearOpMode {
             // that fails on the way out may skip stopping something else.
             try {
                 stopShooter();      // stop mechanisms first
-            } catch (RuntimeException ignored) { }
+            } catch (RuntimeException e) {
+                // stopShooter guards each device itself; this only catches an
+                // unexpected failure. Never hide it, but never let it skip
+                // the drivetrain stop below either.
+                System.out.println("[Target] stopShooter failed: " + describe(e));
+            }
             try {
                 stopDrive();        // stop the wheels
             } catch (RuntimeException ignored) { }
@@ -1575,7 +1607,7 @@ public class apriltagtargeting extends LinearOpMode {
     //
     // Manual switches, mirroring the match OpMode pidShooter:
     //
-    //   X   flywheel on (SHOOTER_TARGET_TICKS)     A   flywheel off
+    //   X   flywheel on                           A   flywheel off
     //   Y   floor intake on                        B   floor intake off
     //   LB  feed wheel toggle
     //
@@ -1634,9 +1666,12 @@ public class apriltagtargeting extends LinearOpMode {
         blockerCmd = BLOCKER_CLOSED;
 
         shooterOn = false;
+        intakeOn = false;
         feedOn = false;
         shooterRpm = 0.0;
         shooterTicks = 0.0;
+        // Nothing is commanded at INIT, so the "target" readout is zero too.
+        shooterTargetTicks = 0.0;
         System.out.println(String.format(
                 "[Target] shooter: intake=%s shooter=%s feed=%s "
                         + "servos=%s/%s blocker=%s",
@@ -1660,10 +1695,23 @@ public class apriltagtargeting extends LinearOpMode {
      * runs even when the camera is down. This method only writes, every loop,
      * so a device that missed a command is corrected on the next one.
      */
-    private void updateShooter(long now) {
-        // Flywheel: a velocity target while on, zero while off.
+    private void updateShooter(long now, double rangeM) {
+        // Flywheel: a velocity target while on, zero while off. Valid tag range
+        // scales velocity upward with distance; no tag/range uses base speed.
+        double targetTicksPerSecond = shooterTargetVelocityForRange(rangeM);
+        // Telemetry reports the COMMANDED target, not the distance-based
+        // number that would be used if it were on. Off means zero.
+        shooterTargetTicks = shooterOn ? targetTicksPerSecond : 0.0;
         if (shooterMotor != null) {
-            shooterMotor.setVelocity(shooterOn ? SHOOTER_TARGET_TICKS : 0.0);
+            if (shooterOn) {
+                shooterMotor.setVelocity(targetTicksPerSecond);
+            } else {
+                // Off: write zero both ways. setVelocity(0) clears the
+                // velocity target; setPower(0) writes zero output as well, so
+                // no stale target can keep the flywheel running.
+                shooterMotor.setVelocity(0.0);
+                shooterMotor.setPower(0.0);
+            }
         }
 
         // Floor intake and its two CR servos, same signs as pidShooter.
@@ -1708,22 +1756,101 @@ public class apriltagtargeting extends LinearOpMode {
         }
     }
 
+    /**
+     * Best-effort shutdown of every mechanism device.
+     *
+     * <p>The logical switch states are cleared FIRST, so even if a hardware
+     * call below fails there is nothing left that believes the mechanism is
+     * commanded on. The flywheel is stopped first (it stores the most energy),
+     * then the floor intake, the feed wheel and the two CR servos. Each write
+     * has its own try/catch: a failure on one device can never skip the rest,
+     * and the failure is logged instead of being swallowed.
+     *
+     * <p>This is best-effort, not a guarantee: if a hub or a motor controller
+     * refuses the command, the code cannot physically stop that device. The
+     * BRAKE zero-power behavior is re-asserted here so a zero command is a
+     * braking zero, never a coasting FLOAT.
+     */
     private void stopShooter() {
-        setPower(intakeMotor, 0.0);
-        setPower(shooterMotor, 0.0);
-        setPower(feedMotor, 0.0);
-        setPower(intakeServoL, 0.0);
-        setPower(intakeServoR, 0.0);
-        if (blocker != null) {
-            blocker.setPosition(BLOCKER_CLOSED);
-        }
+        // Logical state first: no later update can re-apply an "on" target.
         shooterOn = false;
         intakeOn = false;
         feedOn = false;
         blockerOpen = false;
+
+        stopFlywheel();                                 // shooter first
+        stopMotor(intakeMotor, "intake");
+        stopMotor(feedMotor, "shooterIntake/feed");
+        stopServo(intakeServoL, "intakeServoL");
+        stopServo(intakeServoR, "intakeServoR");
+
+        if (blocker != null) {
+            try {
+                blocker.setPosition(BLOCKER_CLOSED);
+            } catch (RuntimeException e) {
+                logStopFailure("blocker.setPosition(closed)", e);
+            }
+        }
         blockerCmd = BLOCKER_CLOSED;
+
         shooterTicks = 0.0;
         shooterRpm = 0.0;
+        shooterTargetTicks = 0.0;
+    }
+
+    /** DcMotorEx flywheel: BRAKE plus an explicit zero velocity AND power. */
+    private void stopFlywheel() {
+        if (shooterMotor == null) {
+            return;
+        }
+        try {
+            shooterMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        } catch (RuntimeException e) {
+            logStopFailure("shooter.setZeroPowerBehavior(BRAKE)", e);
+        }
+        try {
+            shooterMotor.setVelocity(0.0);
+        } catch (RuntimeException e) {
+            logStopFailure("shooter.setVelocity(0)", e);
+        }
+        try {
+            shooterMotor.setPower(0.0);
+        } catch (RuntimeException e) {
+            logStopFailure("shooter.setPower(0)", e);
+        }
+    }
+
+    /** Plain DcMotor: BRAKE plus an explicit zero power. */
+    private void stopMotor(DcMotor motor, String label) {
+        if (motor == null) {
+            return;
+        }
+        try {
+            motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        } catch (RuntimeException e) {
+            logStopFailure(label + ".setZeroPowerBehavior(BRAKE)", e);
+        }
+        try {
+            motor.setPower(0.0);
+        } catch (RuntimeException e) {
+            logStopFailure(label + ".setPower(0)", e);
+        }
+    }
+
+    /** CR servos have no brake, so zero power is the only stop they have. */
+    private void stopServo(CRServo servo, String label) {
+        if (servo == null) {
+            return;
+        }
+        try {
+            servo.setPower(0.0);
+        } catch (RuntimeException e) {
+            logStopFailure(label + ".setPower(0)", e);
+        }
+    }
+
+    private static void logStopFailure(String call, RuntimeException e) {
+        System.out.println("[Target] STOP FAILED " + call + ": " + describe(e));
     }
 
     private static void setPower(DcMotor motor, double power) {
@@ -1911,10 +2038,9 @@ public class apriltagtargeting extends LinearOpMode {
                 double push = clamp(stickMag, 0.0, 1.0);
                 cap = TURN_MAX_POWER * (1.0 - MOVE_AIM_DERATE * push);
             }
-            // Range boost: scale the finished aim command by the same
-            // up-to-20% factor measured from the live pose this frame. Applied
-            // after the cap so a far tag genuinely turns faster; near tags are
-            // untouched at 1.0x.
+            // Range boost: scale the finished aim command by the multiplier
+            // measured from the live pose this frame. Applied after the cap;
+            // close tags turn faster, far tags return to 1.0x.
             yaw = clamp(aimTurn, -cap, cap) * aimRangeScale;
         } else {
             // Disarmed, OR armed with no tag in the current frame: the right
@@ -2574,26 +2700,60 @@ public class apriltagtargeting extends LinearOpMode {
     // =====================================================================
 
     /**
-     * Range-based aim speed multiplier: a straight (linear) increase.
+     * Range-based aim speed multiplier: a straight (linear) DECREASE with
+     * distance. Faster aiming when the tag is close.
      *
-     * <p>1.0 at {@link #AIM_RANGE_NEAR_M} or closer, rising on a straight line
-     * to 1 + {@link #AIM_RANGE_BOOST} at {@link #AIM_RANGE_FAR_M}, then holding
-     * that value for anything further. A negative range (no pose solve) means
+     * <p>1 + {@link #AIM_RANGE_BOOST} at {@link #AIM_RANGE_NEAR_M} or closer,
+     * falling on a straight line to 1.0 at {@link #AIM_RANGE_FAR_M}, then
+     * holding 1.0 for anything further. A negative range (no pose solve) means
      * "unknown", so it gets the plain 1.0.
      *
      * @param rangeM tag range in metres from the Limelight pose solve
      * @return the multiplier to apply to the aim command
      */
     private static double rangeSpeedScale(double rangeM) {
-        if (!Double.isFinite(rangeM) || rangeM <= 0.0 || rangeM <= AIM_RANGE_NEAR_M) {
-            return 1.0;                                  // too close: no boost
+        if (!Double.isFinite(rangeM) || rangeM <= 0.0) {
+            return 1.0;                                  // unknown range
         }
-        if (rangeM >= AIM_RANGE_FAR_M) {
+        if (rangeM <= AIM_RANGE_NEAR_M) {
             return 1.0 + AIM_RANGE_BOOST;                // full boost, held
         }
-        double t = (rangeM - AIM_RANGE_NEAR_M)
+        if (rangeM >= AIM_RANGE_FAR_M) {
+            return 1.0;                                  // normal speed, held
+        }
+        double t = (AIM_RANGE_FAR_M - rangeM)
                 / (AIM_RANGE_FAR_M - AIM_RANGE_NEAR_M);
         return 1.0 + AIM_RANGE_BOOST * t;                // straight line
+    }
+
+    /**
+     * Distance-based shooter velocity multiplier: a straight (linear) INCREASE
+     * with tag range. Farther tags receive more shooter velocity.
+     *
+     * <p>1.0 at {@link #SHOOTER_RANGE_NEAR_M} or closer, rising to
+     * 1 + {@link #SHOOTER_RANGE_BOOST} at {@link #SHOOTER_RANGE_FAR_M} or
+     * farther. Invalid/no-pose ranges use the base shooter velocity (1.0x).
+     * This shapes the requested velocity; it does not clamp motor output.
+     */
+    private static double shooterRangeScale(double rangeM) {
+        if (!Double.isFinite(rangeM) || rangeM <= 0.0) {
+            return 1.0;                                  // unknown range
+        }
+        if (rangeM <= SHOOTER_RANGE_NEAR_M) {
+            return 1.0;                                  // base speed, held
+        }
+        if (rangeM >= SHOOTER_RANGE_FAR_M) {
+            return 1.0 + SHOOTER_RANGE_BOOST;            // full range boost
+        }
+        double t = (rangeM - SHOOTER_RANGE_NEAR_M)
+                / (SHOOTER_RANGE_FAR_M - SHOOTER_RANGE_NEAR_M);
+        return 1.0 + SHOOTER_RANGE_BOOST * t;            // straight line
+    }
+
+    /** Flywheel velocity in encoder ticks/s for a tag range in metres. */
+    private static double shooterTargetVelocityForRange(double rangeM) {
+        double velocity = SHOOTER_TARGET_TICKS * shooterRangeScale(rangeM);
+        return Double.isFinite(velocity) ? velocity : SHOOTER_TARGET_TICKS;
     }
 
     /**
@@ -2869,6 +3029,9 @@ public class apriltagtargeting extends LinearOpMode {
             System.out.println("[Target] flywheel ON");
         } else if (gamepad1.a && !prevA) {
             shooterOn = false;
+            // Zero immediately on the button edge, not one loop later. The
+            // per-loop updateShooter() also writes zero while off.
+            stopFlywheel();
             System.out.println("[Target] flywheel OFF");
         }
         prevX = gamepad1.x;
@@ -2879,6 +3042,10 @@ public class apriltagtargeting extends LinearOpMode {
             System.out.println("[Target] intake ON");
         } else if (gamepad1.b && !prevB) {
             intakeOn = false;
+            // Floor intake off only; the feed wheel is a separate switch.
+            stopMotor(intakeMotor, "intake");
+            stopServo(intakeServoL, "intakeServoL");
+            stopServo(intakeServoR, "intakeServoR");
             System.out.println("[Target] intake OFF");
         }
         prevY = gamepad1.y;
@@ -2886,6 +3053,9 @@ public class apriltagtargeting extends LinearOpMode {
 
         if (gamepad1.left_bumper && !prevLeftBumper) {
             feedOn = !feedOn;
+            if (!feedOn) {
+                stopMotor(feedMotor, "shooterIntake/feed");
+            }
             System.out.println("[Target] feed " + (feedOn ? "ON" : "OFF"));
         }
         prevLeftBumper = gamepad1.left_bumper;
@@ -3050,7 +3220,7 @@ public class apriltagtargeting extends LinearOpMode {
                 : String.format("%s (X/A)  %.0f / %.0f t/s  %.0f rpm  feed %s",
                 shooterOn ? "ON" : "off",
                 shooterTicks,
-                SHOOTER_TARGET_TICKS,
+                shooterTargetTicks,
                 shooterRpm,
                 feedOn ? String.format("%.2f (LB)", FEED_POWER) : "off (LB)"));
         telemetry.addData("Blocker", blocker == null

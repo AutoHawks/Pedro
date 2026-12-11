@@ -19,7 +19,21 @@ public final class ShooterIntakeSubsystem {
         motor.setPower(RUN_POWER);
     }
 
+    /**
+     * Stops the feed motor with a braking zero. The BRAKE re-assert and the
+     * zero write are independent, so a failure on one still attempts the
+     * other, and the failure is logged rather than hidden.
+     */
     public void stop() {
-        motor.setPower(0);
+        try {
+            motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        } catch (RuntimeException e) {
+            System.out.println("[ShooterIntakeSubsystem] STOP FAILED BRAKE: " + e);
+        }
+        try {
+            motor.setPower(0);
+        } catch (RuntimeException e) {
+            System.out.println("[ShooterIntakeSubsystem] STOP FAILED setPower(0): " + e);
+        }
     }
 }
