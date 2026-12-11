@@ -63,7 +63,7 @@ public class lowSideRightRed2 extends LinearOpMode {
     // Shooter wheel target speed, in the motor's velocity units.
     private static final double SHOOTER_TARGET_VELOCITY = 1150;
     // Keep the shooter running this long before starting the shooter-intake / transfer motor.
-    private static final long SHOOTER_SPINUP_DELAY_MS = 2000;
+    private static final long SHOOTER_SPINUP_DELAY_MS = 1000;
     // Keep the floor intake running this long after the DRIVE_TO_SHOOT2 state begins.
     private static final long INTAKE_SHUTDOWN_DELAY_MS = 2000;
     // Pause at the intake endpoint before starting the driveToShoot2 route.
@@ -72,7 +72,7 @@ public class lowSideRightRed2 extends LinearOpMode {
     private static final long INTAKE_MIDPOINT_PAUSE_MS = 1000;
 
     // Maximum feed duration for a tag-assisted shot.
-    private static final long GOAL_SHOT_TIME_MS = 4500;
+    private static final long GOAL_SHOT_TIME_MS = 3500;
     // If no AprilTag is seen within this time after autonomous starts, skip to parking.
     private static final long APRILTAG_SEARCH_TIMEOUT_MS = 20000;
     // Maximum time to aim; after this the state machine continues even without alignment.
@@ -96,7 +96,7 @@ public class lowSideRightRed2 extends LinearOpMode {
     // Ignore camera results older than this age, in milliseconds.
     private static final double MAX_LIMELIGHT_STALENESS_MS = 250;
     // Red alliance tag block: only these AprilTag IDs may become targets.
-    private static final int RED_TAG_ID_MIN = 31;
+    private static final int RED_TAG_ID_MIN = 30;
     private static final int RED_TAG_ID_MAX = 37;
 
     public Pose getDriveToIntakeStart() {
@@ -270,14 +270,14 @@ public class lowSideRightRed2 extends LinearOpMode {
 
                 // Get the newest camera result; null is possible if the camera is not ready.
                 LLResult result = limelight.pollLatestResult();
-                aprilTagCount = result == null || result.getFiducialResults() == null
-                        ? 0
-                        : result.getFiducialResults().size();
-                // Only trust current, valid results that contain at least one AprilTag.
+                List<LLResultTypes.FiducialResult> fiducials =
+                        result == null ? null : result.getFiducialResults();
+                aprilTagCount = countRedTags(fiducials);
+                // Only trust current, valid results containing a Red-alliance AprilTag.
                 if (isFreshAprilTagResult(result)) {
                     // AprilTags provide target bearing/range for aiming only; Pedro controls path pose.
-                    updateTarget(result.getFiducialResults());
-                    aprilTagVisible = hasTarget(result.getFiducialResults());
+                    updateTarget(fiducials);
+                    aprilTagVisible = hasTarget(fiducials);
                 } else {
                     // Do not continue aiming from a stale or missing camera result.
                     aprilTagVisible = false;
@@ -536,7 +536,7 @@ public class lowSideRightRed2 extends LinearOpMode {
                 continue;
             }
             int tagId = tag.getFiducialId();
-            if (tagId < RED_TAG_ID_MIN || tagId > RED_TAG_ID_MAX) {
+            if (!isRedTagId(tagId)) {
                 continue;
             }
             double targetX = tag.getTargetXDegreesNoCrosshair();
@@ -570,20 +570,36 @@ public class lowSideRightRed2 extends LinearOpMode {
                 continue;
             }
             int tagId = tag.getFiducialId();
-            if (tagId >= RED_TAG_ID_MIN && tagId <= RED_TAG_ID_MAX) {
+            if (isRedTagId(tagId)) {
                 return true;
             }
         }
         return false;
     }
 
-    // Rejects missing, invalid, stale, or non-AprilTag frames.
+    private boolean isRedTagId(int tagId) {
+        return tagId >= RED_TAG_ID_MIN && tagId <= RED_TAG_ID_MAX;
+    }
+
+    private int countRedTags(List<LLResultTypes.FiducialResult> tags) {
+        if (tags == null) {
+            return 0;
+        }
+        int count = 0;
+        for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag != null && isRedTagId(tag.getFiducialId())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // Rejects missing, invalid, stale, or frames without a Red-alliance AprilTag.
     private boolean isFreshAprilTagResult(LLResult result) {
         return result != null
                 && result.isValid()
                 && result.getStaleness() <= MAX_LIMELIGHT_STALENESS_MS
-                && result.getFiducialResults() != null
-                && !result.getFiducialResults().isEmpty();
+                && hasTarget(result.getFiducialResults());
     }
 
     // Changes the active enum step and resets one-time action/path state.
