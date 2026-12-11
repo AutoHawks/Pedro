@@ -38,6 +38,7 @@ import org.firstinspires.ftc.teamcode.subsystems.PedroDriveSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystem;
 // Controls the shooter-intake / transfer motor.
 import org.firstinspires.ftc.teamcode.subsystems.ShooterIntakeSubsystem;
+import org.firstinspires.ftc.teamcode.pedro.Constants;
 
 // List is used for AprilTags found in a Limelight result.
 import java.util.List;
@@ -57,6 +58,8 @@ public class highSideRightBlue2 extends LinearOpMode {
     private static final int APRILTAG_PIPELINE = 0;
     // Camera polling frequency; the subsystem requests fresh results at this rate.
     private static final int LIMELIGHT_POLL_RATE_HZ = 50;
+    private static final int BLUE_TAG_ID_MIN = 38;
+    private static final int BLUE_TAG_ID_MAX = 45;
 
     // Shoot only when the nearest visible AprilTag is at or closer than this distance.
     private static final double SHOOTING_RANGE_INCHES = 24;
@@ -70,6 +73,12 @@ public class highSideRightBlue2 extends LinearOpMode {
     private static final long GOAL_SHOT_TIME_MS = 2500;
     // Maximum time to aim; after this the state machine continues even without alignment.
     private static final long AIM_TIMEOUT_MS = 2000;
+    // Pause at point1 before beginning the path to point2.
+    private static final long PATH1_PAUSE_MS = 3000;
+    // Advance to the next path segment if localization shows no progress for this long.
+    private static final long PATH_STALL_TIMEOUT_MS = 2000;
+    private static final double PATH_PROGRESS_DISTANCE_INCHES = 0.5;
+    private static final double PATH_PROGRESS_HEADING_DEGREES = 2.0;
     // If the tag is within this many degrees of image center, aim is considered complete.
     private static final double AIM_DEADBAND_DEGREES = 1.5;
     // Proportional conversion from horizontal tag error (degrees) to turn power.
@@ -80,9 +89,6 @@ public class highSideRightBlue2 extends LinearOpMode {
     private static final double AIM_TURN_SIGN = 1.0;
     // Ignore camera results older than this age, in milliseconds.
     private static final double MAX_LIMELIGHT_STALENESS_MS = 250;
-    // Blue alliance tag block: only these AprilTag IDs may become targets.
-    private static final int BLUE_TAG_ID_MIN = 38;
-    private static final int BLUE_TAG_ID_MAX = 45;
 
     // Each enum value is one autonomous action/state, executed by runStep().
     private enum AutoStep {
@@ -91,9 +97,13 @@ public class highSideRightBlue2 extends LinearOpMode {
         PRELOAD_SHOT,
         // Run the intake while traveling to point1.
         DRIVE_TO_POINT1,
+        // Continue the second half of path1 at reduced speed.
+        DRIVE_TO_POINT1_SLOW,
+        // Pause at point1 before moving to point2.
+        WAIT_AFTER_PATH1,
         // Stop the intake while traveling to point2.
         DRIVE_TO_POINT2,
-        // Check for a tag at point2; continue to point3 if none is in range.
+        // Check for a visible tag at point2; continue to point3 if none is found.
         CHECK_TAG_AT_POINT2,
         // Follow path3 to point3.
         DRIVE_TO_POINT3,
@@ -101,6 +111,10 @@ public class highSideRightBlue2 extends LinearOpMode {
         CHECK_TAG_AT_POINT3,
         // Follow path4 to the park point.
         DRIVE_TO_POINT4,
+        // Check for a visible tag at point4; continue to point5 if none is found.
+        CHECK_TAG_AT_POINT4,
+        // Follow path5 to the final point.
+        DRIVE_TO_POINT5,
         // Use AprilTag horizontal error to turn toward the selected tag.
         AIM_AT_GOAL,
         // Shoot when a visible AprilTag is in range and centered.
@@ -113,13 +127,38 @@ public class highSideRightBlue2 extends LinearOpMode {
     private final PoseFactory poseFactory = PoseFactory.degrees();
 
     // Robot start pose from the Pedro Pathing route.
-    private final Pose start = poseFactory.of(78.9914, 131.3686, 90);
-    // Supplied Pedro Pathing waypoints; headings are in degrees.
-    private final Pose point1 = poseFactory.of(119.93, 130.77, -6.1677);
-    private final Pose point2 = poseFactory.of(81.4221, 128.1832, -2.5775);
-    private final Pose point3 = poseFactory.of(81.6556, 16.0009, 90.1193);
-    private final Pose point4 = poseFactory.of(127.9992, 48.5351, -144.9303);
+    private final Pose start = poseFactory.of(82.7299, 130.9947, 90);
+    private final Pose path1 = poseFactory.of(133.0324, 131.4577, 0);
+    private final Pose point2 = poseFactory.of(83.369, 130.9947, 90);
+    private final Pose point3 = poseFactory.of(83.0724, 130.9947, 90);
+    private final Pose point4 = poseFactory.of(83.6147, 15.3694, 180);
+    private final Pose point5 = poseFactory.of(127.6612, 49.0301, 180);
+    public Path path1() {
+        return Paths.line(start, path1)
+                .constant(path1)
+                .with(Constants.foresightConfig.maxPathSpeed.at(0.50));
+    }
 
+    private Path path1SecondHalf() {
+        return Paths.line(start, path1)
+                .constant(path1)
+                .with(Constants.foresightConfig.maxPathSpeed.at(0.25));
+    }
+
+    public Path path2() {
+        return Paths.line(path1, point2).constant(point2);
+    }
+
+    public Path path3() {
+        return Paths.line(point2, point3).reverseTangent();
+    }
+
+    public Path point4() {
+        return Paths.line(point3, point4).tangent();
+    }
+    public Path point5() {
+        return Paths.line(point4, point5).constant(point5);
+    }
     // Pedro Pathing follower wrapper: owns robot movement and odometry.
     private PedroDriveSubsystem drive;
     // Shooter flywheel subsystem.
@@ -133,10 +172,15 @@ public class highSideRightBlue2 extends LinearOpMode {
 
     // Timer restarted every time the state machine enters a new action.
     private final ElapsedTime stepTimer = new ElapsedTime();
+    // Tracks how long the active path has gone without measurable pose progress.
+    private final ElapsedTime pathProgressTimer = new ElapsedTime();
     // First state to run after the Driver Station starts autonomous.
     private AutoStep step = AutoStep.PRELOAD_AIM;
     // Prevents restarting a Pedro path every loop iteration.
     private boolean pathStarted;
+    private double lastProgressX;
+    private double lastProgressY;
+    private double lastProgressHeading;
     // Tracks whether the shooter-intake / transfer motor is currently running.
     private boolean shooterIntakeRunning;
     // True when the latest fresh Limelight result contains one or more AprilTags.
@@ -147,6 +191,8 @@ public class highSideRightBlue2 extends LinearOpMode {
     private double lastTargetX = Double.NaN;
     // Nearest visible AprilTag range in inches; NaN means range could not be measured.
     private double lastTargetRangeInches = Double.NaN;
+    // Point-specific tag shots do not require a valid range measurement.
+    private boolean detectedTagShot;
 
     @Override
     public void runOpMode() {
@@ -214,18 +260,20 @@ public class highSideRightBlue2 extends LinearOpMode {
                 // Updates Pedro's localization and applies the current follower output.
                 drive.update();
 
-                // Get the newest camera result; null is possible if the camera is not ready.
-                LLResult result = limelight.pollLatestResult();
-                // Only trust current, valid results that contain at least one AprilTag.
-                if (isFreshAprilTagResult(result)) {
-                    // Use Limelight targets for aiming/range without overriding Pedro localization.
-                    updateTarget(result.getFiducialResults());
-                    aprilTagVisible = hasTarget(result.getFiducialResults());
+                if (shouldLookForAprilTags()) {
+                    // Get the newest camera result only during tag-assisted shooting states.
+                    LLResult result = limelight.pollLatestResult();
+                    // Only trust current, valid results that contain at least one AprilTag.
+                    if (isFreshAprilTagResult(result)) {
+                        aprilTagVisible = true;
+                        // Use Limelight targets for aiming/range without overriding Pedro localization.
+                        updateTarget(result.getFiducialResults());
+                    } else {
+                        clearTarget();
+                    }
                 } else {
-                    // Do not continue aiming from a stale or missing camera result.
-                    aprilTagVisible = false;
-                    lastTargetX = Double.NaN;
-                    lastTargetRangeInches = Double.NaN;
+                    // Do not retain detections between shooting-related states.
+                    clearTarget();
                 }
 
                 // Run the behavior assigned to the current enum state.
@@ -250,7 +298,7 @@ public class highSideRightBlue2 extends LinearOpMode {
     // This switch is the route's action list: add/reorder enum cases to customize it.
     private void runStep() {
         switch (step) {
-            // Aim the preload at a visible tag; shoot anyway if no tag is found before timeout.
+            // Aim the preload at a visible blue tag; skip it if none is found before timeout.
             case PRELOAD_AIM:
                 aimAtPreload();
                 break;
@@ -260,23 +308,32 @@ public class highSideRightBlue2 extends LinearOpMode {
                 break;
             // Run intake while following path1 from start to point1.
             case DRIVE_TO_POINT1:
-                if (!pathStarted) {
-                    intake.runIn();
+                intake.runIn();
+                followPath(path1(), AutoStep.DRIVE_TO_POINT1_SLOW);
+                break;
+            // Slow to 25% for the second half of path1 while keeping the intake running.
+            case DRIVE_TO_POINT1_SLOW:
+                intake.runIn();
+                followPath(path1SecondHalf(), AutoStep.WAIT_AFTER_PATH1);
+                break;
+            // Hold position for one second after path1, then begin path2.
+            case WAIT_AFTER_PATH1:
+                if (stepTimer.milliseconds() >= PATH1_PAUSE_MS) {
+                    advanceTo(AutoStep.DRIVE_TO_POINT2);
                 }
-                followPath(pathToPoint1(), AutoStep.DRIVE_TO_POINT2);
                 break;
             // Stop intake while following path2 from point1 to point2.
             case DRIVE_TO_POINT2:
                 intake.stop();
-                followPath(pathToPoint2(), AutoStep.CHECK_TAG_AT_POINT2);
+                followPath(path2(), AutoStep.CHECK_TAG_AT_POINT2);
                 break;
-            // Check for an in-range tag at point2, then continue to point3 if absent.
+            // Shoot at a visible tag from point2; continue to point3 if none is found.
             case CHECK_TAG_AT_POINT2:
-                beginTagSearch(AutoStep.DRIVE_TO_POINT3);
+                beginDetectedTagSearch(AutoStep.DRIVE_TO_POINT3);
                 break;
             // Follow path3 from point2 to point3.
             case DRIVE_TO_POINT3:
-                followPath(pathToPoint3(), AutoStep.CHECK_TAG_AT_POINT3);
+                followPath(path3(), AutoStep.CHECK_TAG_AT_POINT3);
                 break;
             // Check for an in-range tag at point3, then park at point4 if absent.
             case CHECK_TAG_AT_POINT3:
@@ -284,7 +341,15 @@ public class highSideRightBlue2 extends LinearOpMode {
                 break;
             // Follow path4 from point3 to the park point4.
             case DRIVE_TO_POINT4:
-                followPath(pathToPoint4(), AutoStep.FINISHED);
+                followPath(point4(), AutoStep.CHECK_TAG_AT_POINT4);
+                break;
+            // Shoot at a visible tag from point4; continue to point5 if none is found.
+            case CHECK_TAG_AT_POINT4:
+                beginDetectedTagSearch(AutoStep.DRIVE_TO_POINT5);
+                break;
+            // Follow path5 from point4 to point5.
+            case DRIVE_TO_POINT5:
+                followPath(point5(), AutoStep.FINISHED);
                 break;
             // Aim at the visible in-range tag, or follow the selected fallback route.
             case AIM_AT_GOAL:
@@ -307,17 +372,51 @@ public class highSideRightBlue2 extends LinearOpMode {
         if (!pathStarted) {
             drive.follower().follow(path);
             pathStarted = true;
+            Pose pose = drive.pose();
+            lastProgressX = pose.x();
+            lastProgressY = pose.y();
+            lastProgressHeading = pose.heading();
+            pathProgressTimer.reset();
         // Pedro leaves FOLLOW mode when the path is complete.
         } else if (!drive.follower().following()) {
             pathStarted = false;
             advanceTo(nextStep);
+        } else {
+            Pose pose = drive.pose();
+            double dx = pose.x() - lastProgressX;
+            double dy = pose.y() - lastProgressY;
+            double headingDelta = Math.atan2(
+                    Math.sin(pose.heading() - lastProgressHeading),
+                    Math.cos(pose.heading() - lastProgressHeading)
+            );
+            boolean madeProgress =
+                    Math.hypot(dx, dy) >= PATH_PROGRESS_DISTANCE_INCHES
+                            || Math.abs(Math.toDegrees(headingDelta))
+                            >= PATH_PROGRESS_HEADING_DEGREES;
+
+            if (madeProgress) {
+                lastProgressX = pose.x();
+                lastProgressY = pose.y();
+                lastProgressHeading = pose.heading();
+                pathProgressTimer.reset();
+            } else if (pathProgressTimer.milliseconds() >= PATH_STALL_TIMEOUT_MS) {
+                drive.follower().stop();
+                pathStarted = false;
+                advanceTo(nextStep);
+            }
         }
     }
 
     // Runs the shooter until the requested duration expires or autonomous stops.
     private void shootFor(long durationMs, double targetVelocity) {
+        if (step == AutoStep.PRELOAD_SHOT && !aprilTagVisible) {
+            stopShooting();
+            advanceTo(AutoStep.DRIVE_TO_POINT1);
+            return;
+        }
+
         // A missing tag or a tag outside the configured range sends the robot to its fallback.
-        if (step == AutoStep.SHOOT_AT_GOAL && !isTagInShootingRange()) {
+        if (step == AutoStep.SHOOT_AT_GOAL && !isTagShootable()) {
             stopShooting();
             advanceTo(nextRouteStep);
             return;
@@ -343,6 +442,7 @@ public class highSideRightBlue2 extends LinearOpMode {
 
     // Checks whether the nearest fresh AprilTag is in range before spending time aiming.
     private void beginTagSearch(AutoStep nextStepIfNoTag) {
+        detectedTagShot = false;
         nextRouteStep = nextStepIfNoTag;
         drive.follower().stop();
         if (isTagInShootingRange()) {
@@ -352,7 +452,19 @@ public class highSideRightBlue2 extends LinearOpMode {
         }
     }
 
-    // Centers the preload on a visible AprilTag; still fires after timeout if none is visible.
+    // At a route checkpoint, shoot when a tag is detected; continue after timeout otherwise.
+    private void beginDetectedTagSearch(AutoStep nextStepIfNoTag) {
+        nextRouteStep = nextStepIfNoTag;
+        drive.follower().stop();
+        if (aprilTagVisible) {
+            detectedTagShot = true;
+            advanceTo(AutoStep.SHOOT_AT_GOAL);
+        } else if (stepTimer.milliseconds() >= AIM_TIMEOUT_MS) {
+            advanceTo(nextStepIfNoTag);
+        }
+    }
+
+    // Centers the preload on a visible AprilTag; skips the shot if no tag appears by timeout.
     private void aimAtPreload() {
         if (aprilTagVisible && !Double.isNaN(lastTargetX)) {
             if (Math.abs(lastTargetX) <= AIM_DEADBAND_DEGREES) {
@@ -371,14 +483,14 @@ public class highSideRightBlue2 extends LinearOpMode {
 
         if (stepTimer.milliseconds() >= AIM_TIMEOUT_MS) {
             drive.follower().stop();
-            advanceTo(AutoStep.PRELOAD_SHOT);
+            advanceTo(AutoStep.DRIVE_TO_POINT1);
         }
     }
 
     // Turns in place to center the nearest visible AprilTag when it is in shooting range.
     private void aimAtGoal() {
         // If no tag is visible or it is not in range, follow the route's fallback path.
-        if (!isTagInShootingRange()) {
+        if (!isTagShootable()) {
             drive.follower().stop();
             advanceTo(nextRouteStep);
             return;
@@ -408,16 +520,12 @@ public class highSideRightBlue2 extends LinearOpMode {
         drive.follower().manual(0, 0, turn);
     }
 
-    // Finds the nearest matching-team tag in the current frame and stores its bearing and range.
+    // Finds the nearest tag in the current frame and stores its bearing and range.
     private void updateTarget(List<LLResultTypes.FiducialResult> tags) {
         lastTargetX = Double.NaN;
         lastTargetRangeInches = Double.NaN;
         for (LLResultTypes.FiducialResult tag : tags) {
-            if (tag == null) {
-                continue;
-            }
-            int tagId = tag.getFiducialId();
-            if (tagId < BLUE_TAG_ID_MIN || tagId > BLUE_TAG_ID_MAX) {
+            if (!isBlueAprilTag(tag)) {
                 continue;
             }
             Pose3D tagPose = tag.getTargetPoseCameraSpace();
@@ -438,23 +546,6 @@ public class highSideRightBlue2 extends LinearOpMode {
         }
     }
 
-    // Returns true when the frame contains at least one tag from the Blue alliance block.
-    private boolean hasTarget(List<LLResultTypes.FiducialResult> tags) {
-        if (tags == null) {
-            return false;
-        }
-        for (LLResultTypes.FiducialResult tag : tags) {
-            if (tag == null) {
-                continue;
-            }
-            int tagId = tag.getFiducialId();
-            if (tagId >= BLUE_TAG_ID_MIN && tagId <= BLUE_TAG_ID_MAX) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // Returns true only when a visible tag has a valid measured range within the shooting limit.
     private boolean isTagInShootingRange() {
         return aprilTagVisible
@@ -463,21 +554,66 @@ public class highSideRightBlue2 extends LinearOpMode {
                 && lastTargetRangeInches <= SHOOTING_RANGE_INCHES;
     }
 
+    private boolean isTagShootable() {
+        return detectedTagShot || isTagInShootingRange();
+    }
+
     // Rejects missing, invalid, stale, or non-AprilTag frames.
     private boolean isFreshAprilTagResult(LLResult result) {
-        return result != null
-                && result.isValid()
-                && result.getStaleness() <= MAX_LIMELIGHT_STALENESS_MS
-                && result.getFiducialResults() != null
-                && !result.getFiducialResults().isEmpty();
+        if (result == null
+                || !result.isValid()
+                || result.getStaleness() > MAX_LIMELIGHT_STALENESS_MS
+                || result.getFiducialResults() == null) {
+            return false;
+        }
+        for (LLResultTypes.FiducialResult tag : result.getFiducialResults()) {
+            if (isBlueAprilTag(tag)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isBlueAprilTag(LLResultTypes.FiducialResult tag) {
+        int id = tag.getFiducialId();
+        return id >= BLUE_TAG_ID_MIN && id <= BLUE_TAG_ID_MAX;
+    }
+
+    // Tags are needed only to aim or decide whether to take a shot.
+    private boolean shouldLookForAprilTags() {
+        switch (step) {
+            case PRELOAD_AIM:
+            case PRELOAD_SHOT:
+            case CHECK_TAG_AT_POINT2:
+            case CHECK_TAG_AT_POINT3:
+            case CHECK_TAG_AT_POINT4:
+            case AIM_AT_GOAL:
+            case SHOOT_AT_GOAL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void clearTarget() {
+        aprilTagVisible = false;
+        lastTargetX = Double.NaN;
+        lastTargetRangeInches = Double.NaN;
     }
 
     // Changes the active enum step and resets one-time action/path state.
     private void advanceTo(AutoStep nextStep) {
         // Stop leftover shooter outputs before entering another state.
         stopShooting();
-        // Intake is enabled only while traveling from the start to point1.
-        if (nextStep != AutoStep.DRIVE_TO_POINT1) {
+        if (nextStep != AutoStep.AIM_AT_GOAL && nextStep != AutoStep.SHOOT_AT_GOAL) {
+            detectedTagShot = false;
+        }
+        // Start collecting as soon as the preload shot ends, before path1 begins.
+        if (nextStep == AutoStep.DRIVE_TO_POINT1) {
+            intake.runIn();
+        } else if (nextStep != AutoStep.DRIVE_TO_POINT1_SLOW
+                && nextStep != AutoStep.WAIT_AFTER_PATH1) {
+            // Stop collecting when path1 ends and the robot transitions to point2.
             intake.stop();
         }
         // Store the new action and begin its timer.
@@ -528,23 +664,11 @@ public class highSideRightBlue2 extends LinearOpMode {
 
     // Pedro Pathing path1: start to point1.
     private Path pathToPoint1() {
-        return Paths.line(start, point1).tangent();
+        return Paths.line(start, path1).tangent();
     }
 
     // Pedro Pathing path2: point1 to point2.
-    private Path pathToPoint2() {
-        return Paths.line(point1, point2).reverseTangent();
-    }
 
-    // Pedro Pathing path3: point2 to point3.
-    private Path pathToPoint3() {
-        return Paths.line(point2, point3).tangent();
-    }
-
-    // Pedro Pathing path4: point3 to point4.
-    private Path pathToPoint4() {
-        return Paths.line(point3, point4).reverseTangent();
-    }
 
     // Keeps a calculated motor command between its lower and upper limits.
     private static double clamp(double value, double minimum, double maximum) {
