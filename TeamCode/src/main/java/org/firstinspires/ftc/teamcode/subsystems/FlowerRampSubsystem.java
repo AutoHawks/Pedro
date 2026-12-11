@@ -5,7 +5,7 @@ import com.qualcomm.robotcore.hardware.Servo;
 
 public final class FlowerRampSubsystem {
     private static final double START_POSITION = 0.0;
-    private static final double DOWN_POSITION = 0.5;
+    private static final double DOWN_POSITION = 60.0 / 180.0;
 
     private final Servo rampServoL;
     private final Servo rampServoR;
