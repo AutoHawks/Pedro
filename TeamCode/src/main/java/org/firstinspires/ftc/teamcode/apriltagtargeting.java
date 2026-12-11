@@ -295,7 +295,7 @@
  *   Aim and camera:
  *   D-pad left ......... flip the drivetrain turn direction, live
  *   D-pad right ........ switch alliance RED <-> BLUE (works at INIT and live)
- *   D-pad up / down .... previous / next pipeline (0 - 9)
+ *   D-pad up / down .... flower ramp up / down
  *   Back / Start ....... previous / next AprilTag ID gate ("any", then each
  *                        ID of the active team currently in view)
  *
@@ -303,6 +303,7 @@
  *   X .................. reload the active pipeline
  *   Y .................. restart the Limelight stream
  *   B .................. drop the held target and the sticky lock
+ *   D-pad up / down .... previous / next pipeline (0 - 9)
  *   D-pad left / right . nudge the camera mount yaw, 0.5 deg (see CAMERA
  *                        MOUNT YAW); copy the value into the constant
  *
@@ -391,6 +392,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
+import org.firstinspires.ftc.teamcode.subsystems.FlowerRampSubsystem;
 
 import java.lang.reflect.Constructor;
 import java.net.Inet4Address;
@@ -887,6 +889,7 @@ public class apriltagtargeting extends LinearOpMode {
     private CRServo  intakeServoL;
     private CRServo  intakeServoR;
     private Servo    blocker;
+    private FlowerRampSubsystem flowerRamp;
 
     // Manual switch states, exactly like pidShooter: X/A drive the flywheel,
     // Y/B the floor intake, LB the feed wheel. RB aims (handled below).
@@ -907,6 +910,7 @@ public class apriltagtargeting extends LinearOpMode {
     private boolean prevBack, prevStart;
     // Debug helpers on the optional second controller.
     private boolean prevPad2X, prevPad2Y, prevPad2B;
+    private boolean prevPad2DpadUp, prevPad2DpadDown;
     private boolean prevPad2DpadLeft, prevPad2DpadRight;
 
     // ---------------------------------------------------------------------
@@ -919,6 +923,7 @@ public class apriltagtargeting extends LinearOpMode {
         initDrive();
         initAuxMotors();
         initShooter();
+        flowerRamp = new FlowerRampSubsystem(hardwareMap);
         initImu();
 
         // Say the starting alliance once in the log too, so the match log
@@ -967,6 +972,12 @@ public class apriltagtargeting extends LinearOpMode {
                 // them. Nothing below can skip them.
                 try {
                     handleDriveControls();
+                } catch (RuntimeException e) {
+                    recordFault(e);
+                }
+
+                try {
+                    handleRampControls();
                 } catch (RuntimeException e) {
                     recordFault(e);
                 }
@@ -3018,6 +3029,17 @@ public class apriltagtargeting extends LinearOpMode {
         prevDpadRight = gamepad1.dpad_right;
     }
 
+    private void handleRampControls() {
+        if (gamepad1.dpad_down && !prevDpadDown) {
+            flowerRamp.down();
+        }
+        if (gamepad1.dpad_up && !prevDpadUp) {
+            flowerRamp.up();
+        }
+        prevDpadUp = gamepad1.dpad_up;
+        prevDpadDown = gamepad1.dpad_down;
+    }
+
     private void handleButtons(LLResult raw) {
         // Swing the mechanism first: it is independent of the camera, so it
         // must work even when the Limelight is down.
@@ -3064,10 +3086,10 @@ public class apriltagtargeting extends LinearOpMode {
             return;
         }
 
-        if (gamepad1.dpad_up && !prevDpadUp) {
+        if (gamepad2.dpad_up && !prevPad2DpadUp) {
             changePipeline(1);
         }
-        if (gamepad1.dpad_down && !prevDpadDown) {
+        if (gamepad2.dpad_down && !prevPad2DpadDown) {
             changePipeline(-1);
         }
 
@@ -3106,8 +3128,8 @@ public class apriltagtargeting extends LinearOpMode {
             adjustAimTrim(-AIM_TRIM_STEP_DEG);
         }
 
-        prevDpadUp      = gamepad1.dpad_up;
-        prevDpadDown    = gamepad1.dpad_down;
+        prevPad2DpadUp  = gamepad2.dpad_up;
+        prevPad2DpadDown = gamepad2.dpad_down;
         prevBack        = gamepad1.back;
         prevStart       = gamepad1.start;
         prevPad2X       = gamepad2.x;
@@ -3226,6 +3248,9 @@ public class apriltagtargeting extends LinearOpMode {
         telemetry.addData("Blocker", blocker == null
                 ? "absent"
                 : "parked closed (no control)");
+        telemetry.addData("Flower ramp", flowerRamp.isDown()
+                ? "down (D-pad down)"
+                : "up (D-pad up)");
 
         LLStatus status = cachedStatus();
         if (status != null) {
