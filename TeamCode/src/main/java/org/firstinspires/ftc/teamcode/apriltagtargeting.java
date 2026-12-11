@@ -3251,6 +3251,8 @@ public class apriltagtargeting extends LinearOpMode {
         telemetry.addData("Flower ramp", flowerRamp.isDown()
                 ? "down (D-pad down)"
                 : "up (D-pad up)");
+        telemetry.addData("Flower ramp angle", "L %.1f deg / R %.1f deg",
+                flowerRamp.leftAngleDegrees(), flowerRamp.rightAngleDegrees());
 
         LLStatus status = cachedStatus();
         if (status != null) {

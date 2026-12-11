@@ -4,8 +4,8 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.Servo;
 
 public final class FlowerRampSubsystem {
-    private static final double START_POSITION = 0.0;
-    private static final double DOWN_POSITION = 60.0 / 180.0;
+    private static final double START_POSITION = 20 / 180.0;
+    private static final double DOWN_POSITION = 105 / 180.0;
 
     private final Servo rampServoL;
     private final Servo rampServoR;
@@ -14,6 +14,7 @@ public final class FlowerRampSubsystem {
     public FlowerRampSubsystem(HardwareMap hardwareMap) {
         rampServoL = hardwareMap.get(Servo.class, "rampServoL");
         rampServoR = hardwareMap.get(Servo.class, "rampServoR");
+        rampServoR.setDirection(Servo.Direction.REVERSE);
         up();
     }
 
@@ -31,5 +32,13 @@ public final class FlowerRampSubsystem {
 
     public boolean isDown() {
         return down;
+    }
+
+    public double leftAngleDegrees() {
+        return rampServoL.getPosition() * 180.0;
+    }
+
+    public double rightAngleDegrees() {
+        return rampServoR.getPosition() * 180.0;
     }
 }
