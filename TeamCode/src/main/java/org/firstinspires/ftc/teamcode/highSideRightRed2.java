@@ -123,10 +123,12 @@ public class highSideRightRed2 extends LinearOpMode {
         FINISHED
     }
 
-    // Configure all pasted waypoint headings below as degrees.
-    private final PoseFactory poseFactory = PoseFactory.degrees();
+    // Configure all pasted waypoint headings below as degrees, rotated 180° for the Red side.
+    // Change 72.0 to 70.75 if your visualizer uses 141.5" inner-wall coordinates.
+    private final PoseFactory poseFactory = PoseFactory.degrees()
+            .rotateAround(72.0, 72.0, 180);
 
-    // Robot start pose from the Pedro Pathing route.
+    // Robot start pose from the Pedro Pathing route (automatically rotated to Red).
     private final Pose start = poseFactory.of(82.7299, 130.9947, 90);
     private final Pose path1 = poseFactory.of(133.0324, 131.4577, 0);
     private final Pose path1Mid = poseFactory.of(107.88115, 131.2262, 0);
@@ -134,6 +136,7 @@ public class highSideRightRed2 extends LinearOpMode {
     private final Pose point3 = poseFactory.of(83.0724, 130.9947, 90);
     private final Pose point4 = poseFactory.of(83.6147, 15.3694, 180);
     private final Pose point5 = poseFactory.of(127.6612, 49.0301, 180);
+
     public Path path1() {
         return Paths.line(start, path1Mid)
                 .constant(path1Mid)
@@ -157,9 +160,11 @@ public class highSideRightRed2 extends LinearOpMode {
     public Path point4() {
         return Paths.line(point3, point4).tangent();
     }
+
     public Path point5() {
         return Paths.line(point4, point5).constant(point5);
     }
+
     // Pedro Pathing follower wrapper: owns robot movement and odometry.
     private PedroDriveSubsystem drive;
     // Shooter flywheel subsystem.
@@ -378,7 +383,7 @@ public class highSideRightRed2 extends LinearOpMode {
             lastProgressY = pose.y();
             lastProgressHeading = pose.heading();
             pathProgressTimer.reset();
-        // Pedro leaves FOLLOW mode when the path is complete.
+            // Pedro leaves FOLLOW mode when the path is complete.
         } else if (!drive.follower().following()) {
             pathStarted = false;
             advanceTo(nextStep);
@@ -656,7 +661,7 @@ public class highSideRightRed2 extends LinearOpMode {
         telemetry.addData("AprilTag visible", aprilTagVisible);
         telemetry.addData("AprilTag X error", Double.isNaN(lastTargetX) ? "No tag" : "%.1f deg", lastTargetX);
         telemetry.addData("Nearest tag range", Double.isNaN(lastTargetRangeInches)
-                ? "Unknown" : "%.1f in (shoot within %.1f in)",
+                        ? "Unknown" : "%.1f in (shoot within %.1f in)",
                 lastTargetRangeInches, SHOOTING_RANGE_INCHES);
         telemetry.addData("Shooter velocity", "%.0f", shooter.velocity());
         telemetry.addData("Limelight", limelight.isReady() ? "Ready" : limelight.error());
