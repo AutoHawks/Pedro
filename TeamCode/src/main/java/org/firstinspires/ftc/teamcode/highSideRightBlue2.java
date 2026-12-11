@@ -129,18 +129,19 @@ public class highSideRightBlue2 extends LinearOpMode {
     // Robot start pose from the Pedro Pathing route.
     private final Pose start = poseFactory.of(82.7299, 130.9947, 90);
     private final Pose path1 = poseFactory.of(133.0324, 131.4577, 0);
+    private final Pose path1Mid = poseFactory.of(107.88115, 131.2262, 0);
     private final Pose point2 = poseFactory.of(83.369, 130.9947, 90);
     private final Pose point3 = poseFactory.of(83.0724, 130.9947, 90);
     private final Pose point4 = poseFactory.of(83.6147, 15.3694, 180);
     private final Pose point5 = poseFactory.of(127.6612, 49.0301, 180);
     public Path path1() {
-        return Paths.line(start, path1)
-                .constant(path1)
+        return Paths.line(start, path1Mid)
+                .constant(path1Mid)
                 .with(Constants.foresightConfig.maxPathSpeed.at(0.50));
     }
 
     private Path path1SecondHalf() {
-        return Paths.line(start, path1)
+        return Paths.line(path1Mid, path1)
                 .constant(path1)
                 .with(Constants.foresightConfig.maxPathSpeed.at(0.25));
     }
@@ -555,7 +556,7 @@ public class highSideRightBlue2 extends LinearOpMode {
     }
 
     private boolean isTagShootable() {
-        return detectedTagShot || isTagInShootingRange();
+        return aprilTagVisible && (detectedTagShot || isTagInShootingRange());
     }
 
     // Rejects missing, invalid, stale, or non-AprilTag frames.
